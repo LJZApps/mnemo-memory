@@ -137,6 +137,32 @@ export class DatabaseService implements OnModuleDestroy {
         expires_at INTEGER NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS handoffs (
+        id TEXT PRIMARY KEY,
+        space TEXT NOT NULL,
+        title TEXT NOT NULL,
+        state TEXT NOT NULL,
+        next_step TEXT NOT NULL,
+        decisions_json TEXT NOT NULL,
+        client TEXT,
+        created_at TEXT NOT NULL,
+        resumed_at TEXT,
+        resumed_by TEXT,
+        vector BLOB,
+        vector_model TEXT
+      );
+
+      CREATE TABLE IF NOT EXISTS reminders (
+        id TEXT PRIMARY KEY,
+        space TEXT NOT NULL,
+        cue TEXT NOT NULL,
+        content TEXT NOT NULL,
+        client TEXT,
+        created_at TEXT NOT NULL,
+        vector BLOB,
+        vector_model TEXT
+      );
+
       CREATE TABLE IF NOT EXISTS settings (
         key TEXT PRIMARY KEY,
         value_json TEXT NOT NULL
@@ -146,6 +172,7 @@ export class DatabaseService implements OnModuleDestroy {
     this.addColumn('memories', 'vector', 'BLOB');
     this.addColumn('memories', 'vector_model', 'TEXT');
     this.addColumn('memories', 'client', 'TEXT');
+    this.addColumn('memories', 'pinned', 'INTEGER NOT NULL DEFAULT 0');
     this.addColumn('api_keys', 'space', "TEXT NOT NULL DEFAULT 'default'");
 
     const row = this.db.prepare('SELECT value_json FROM settings WHERE key = ?').get('engine') as

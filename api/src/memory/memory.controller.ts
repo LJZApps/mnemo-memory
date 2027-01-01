@@ -1,6 +1,7 @@
 import { BadRequestException, Body, Controller, Delete, Get, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { AccessGuard } from '../auth/access.guard';
 import { AuthService } from '../auth/auth.service';
+import { ContinuityService } from './continuity.service';
 import { MemoryEngineService } from './memory-engine.service';
 import type { EngineSettings } from './types';
 
@@ -9,6 +10,7 @@ import type { EngineSettings } from './types';
 export class MemoryController {
   constructor(
     private readonly engine: MemoryEngineService,
+    private readonly continuity: ContinuityService,
     private readonly auth: AuthService,
   ) {}
 
@@ -30,6 +32,21 @@ export class MemoryController {
   @Post('memories/:id/reinforce')
   reinforce(@Param('id') id: string) {
     return this.engine.reinforceMemory(id);
+  }
+
+  @Post('memories/:id/pin')
+  pin(@Param('id') id: string, @Body() body: { pinned?: boolean }) {
+    return this.engine.setPinned(id, body?.pinned === true);
+  }
+
+  @Get('open')
+  listOpen() {
+    return { handoffs: this.continuity.handoffs(), reminders: this.continuity.reminders() };
+  }
+
+  @Delete('open/:id')
+  removeOpen(@Param('id') id: string) {
+    return this.continuity.remove(id);
   }
 
   @Delete('memories/:id')

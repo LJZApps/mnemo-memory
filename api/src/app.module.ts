@@ -3,6 +3,7 @@ import { AuthService } from './auth/auth.service';
 import { OAuthController } from './auth/oauth.controller';
 import { DatabaseService } from './db/database.service';
 import { McpController } from './mcp/mcp.controller';
+import { ContinuityService } from './memory/continuity.service';
 import { EmbeddingService } from './memory/embedding.service';
 import { MemoryController } from './memory/memory.controller';
 import { MemoryEngineService } from './memory/memory-engine.service';
@@ -18,6 +19,6 @@ class HealthController {
 
 @Module({
   controllers: [HealthController, McpController, OAuthController, MemoryController],
-  providers: [DatabaseService, AuthService, EmbeddingService, MemoryEngineService],
+  providers: [DatabaseService, AuthService, EmbeddingService, MemoryEngineService, ContinuityService],
 })
 export class AppModule {}

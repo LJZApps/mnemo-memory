@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException, OnModuleInit } from '@nestjs/common';
 import * as crypto from 'node:crypto';
 import { DatabaseService } from '../db/database.service';
-import { EmbeddingService, similarity, VECTOR_MODEL } from './embedding.service';
+import { EmbeddingService, fromBlob, similarity, toBlob, VECTOR_MODEL } from './embedding.service';
 import type {
   ActivityEntry,
   Caller,
@@ -18,6 +18,7 @@ import type {
  * Ein anderes Modell braucht neue Werte.
  */
 const RECALL_MIN = 0.54;
+const CLOSEST_MIN = 0.42;
 const REINFORCE_MIN = 0.58;
 const RELATED_MIN = 0.65;
 const REPEAT_MIN = 0.8;
@@ -46,7 +47,7 @@ export class MemoryEngineService implements OnModuleInit {
   private saveVector(id: string, vector: Float32Array) {
     this.db
       .prepare('UPDATE memories SET vector = ?, vector_model = ? WHERE id = ?')
-      .run(new Uint8Array(vector.buffer, vector.byteOffset, vector.byteLength), VECTOR_MODEL, id);
+      .run(toBlob(vector), VECTOR_MODEL, id);
   }
 
   /** Alle nicht ersetzten Erinnerungen mit ihrer Ähnlichkeit zum Vektor. */
@@ -56,7 +57,7 @@ export class MemoryEngineService implements OnModuleInit {
       .all(space, VECTOR_MODEL)
       .map((row: any) => ({
         record: this.rowToRecord(row),
-        score: similarity(vector, new Float32Array(Uint8Array.from(row.vector as Uint8Array).buffer)),
+        score: similarity(vector, fromBlob(row.vector)),
       }));
   }
 
@@ -82,6 +83,7 @@ export class MemoryEngineService implements OnModuleInit {
       patternCount: row.pattern_count,
       sourceIds: JSON.parse(row.source_ids_json || '[]'),
       client: row.client,
+      pinned: Boolean(row.pinned),
       createdAt: row.created_at,
       updatedAt: row.updated_at,
       lastAccessedAt: row.last_accessed_at,
@@ -123,7 +125,7 @@ export class MemoryEngineService implements OnModuleInit {
     const reinforcementFactor = 1 + Math.log1p(record.accessCount) * 0.45;
     const effectiveHalfLife = settings.halfLifeDays * reinforcementFactor;
     const decay = Math.pow(0.5, daysSinceAccess / Math.max(1, effectiveHalfLife));
-    const effectiveStrength = Math.max(0.02, Math.min(1, record.strength * decay));
+    const effectiveStrength = record.pinned ? 1 : Math.max(0.02, Math.min(1, record.strength * decay));
 
     let computedStatus = record.status;
     if (record.status === 'current' && effectiveStrength < settings.fadeThreshold) {
@@ -187,22 +189,39 @@ export class MemoryEngineService implements OnModuleInit {
         this.db
           .prepare(
             `UPDATE memories SET strength = 1.0, status = 'current', pattern_count = pattern_count + 1,
-             last_accessed_at = ?, updated_at = ? WHERE id = ?`,
+             pinned = MAX(pinned, ?), last_accessed_at = ?, updated_at = ? WHERE id = ?`,
           )
-          .run(now, now, known.id);
+          .run(input.always ? 1 : 0, now, now, known.id);
         this.logActivity(space, 'reinforced', `Erneut gehört: „${content}“`, known.id, { client: caller.client });
         return {
           memory: this.toPublic(this.getRecordOrNull(known.id)!, settings),
           alreadyKnown: true,
           replaced: null,
-          pattern: null,
+          condense: false,
           similar: [],
         };
       }
 
+      // Wie oft wurde das schon in anderen Worten gesagt?
+      const repeats = related.filter((m) => m.score >= REPEAT_MIN).map((m) => m.record);
+      const heard = replaced ? 1 : 1 + Math.max(0, ...repeats.map((m) => m.patternCount));
+
       const id = `mem_${crypto.randomBytes(6).toString('hex')}`;
-      const base = { space, content, category, topicKey, vector, now, client: caller.client };
-      this.insertMemory({ ...base, id, source, replacesId: replaced?.id });
+      this.insertMemory({
+        id,
+        space,
+        content,
+        source,
+        category,
+        topicKey,
+        vector,
+        now,
+        client: caller.client,
+        pinned: input.always ?? replaced?.pinned ?? false,
+        replacesId: replaced?.id,
+        patternCount: heard,
+        sourceIds: replaced ? [] : repeats.map((m) => m.id),
+      });
 
       if (replaced) {
         this.db
@@ -216,29 +235,13 @@ export class MemoryEngineService implements OnModuleInit {
         this.logActivity(space, 'ingested', `Gelernt: „${content}“`, id, { client: caller.client });
       }
 
-      // Wiederholt sich eine Aussage in anderen Worten oft genug, wird daraus ein Muster.
-      let pattern: MemoryPublic | null = null;
-      const repeats = related.filter((m) => m.score >= REPEAT_MIN).map((m) => m.record);
-      const count = repeats.length + 1;
-      if (!replaced && count >= settings.patternThreshold && !repeats.some((m) => m.source === 'pattern')) {
-        const patternId = `mem_pat_${crypto.randomBytes(5).toString('hex')}`;
-        this.insertMemory({
-          ...base,
-          id: patternId,
-          source: 'pattern',
-          patternCount: count,
-          sourceIds: [id, ...repeats.map((m) => m.id)],
-        });
-        pattern = this.toPublic(this.getRecordOrNull(patternId)!, settings);
-        this.logActivity(space, 'pattern', `Muster verdichtet (${count}×): ${content}`, patternId);
-      }
-
       return {
         memory: this.toPublic(this.getRecordOrNull(id)!, settings),
         alreadyKnown: false,
         replaced: replaced ? this.toPublic(this.getRecordOrNull(replaced.id)!, settings) : null,
-        pattern,
-        similar: related.slice(0, 5).map((m) => this.toPublic(m.record, settings)),
+        /** Sollte die KI die Wiederholungen zu einer Erinnerung zusammenfassen? */
+        condense: heard >= settings.patternThreshold,
+        similar: related.slice(0, 3).map((m) => this.toPublic(m.record, settings)),
       };
     });
   }
@@ -266,6 +269,7 @@ export class MemoryEngineService implements OnModuleInit {
     vector: Float32Array;
     now: string;
     client: string | null;
+    pinned: boolean;
     replacesId?: string;
     patternCount?: number;
     sourceIds?: string[];
@@ -275,8 +279,8 @@ export class MemoryEngineService implements OnModuleInit {
         `INSERT INTO memories (
           id, identifier, content, raw_text, source, status, category, topic_key,
           confidence, strength, access_count, replaces_id, superseded_by_id,
-          pattern_count, source_ids_json, client, created_at, updated_at, last_accessed_at
-        ) VALUES (?, ?, ?, ?, ?, 'current', ?, ?, ?, 1.0, 0, ?, NULL, ?, ?, ?, ?, ?, ?)`,
+          pattern_count, source_ids_json, client, pinned, created_at, updated_at, last_accessed_at
+        ) VALUES (?, ?, ?, ?, ?, 'current', ?, ?, ?, 1.0, 0, ?, NULL, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         m.id,
@@ -291,6 +295,7 @@ export class MemoryEngineService implements OnModuleInit {
         m.patternCount ?? 1,
         JSON.stringify(m.sourceIds ?? []),
         m.client,
+        m.pinned ? 1 : 0,
         m.now,
         m.now,
         m.now,
@@ -339,6 +344,32 @@ export class MemoryEngineService implements OnModuleInit {
       });
     }
     return results;
+  }
+
+  pinned(space: string): MemoryPublic[] {
+    const settings = this.getSettings();
+    return this.db
+      .prepare("SELECT * FROM memories WHERE identifier = ? AND pinned = 1 AND status != 'superseded' ORDER BY created_at")
+      .all(space)
+      .map((row) => this.toPublic(this.rowToRecord(row), settings));
+  }
+
+  setPinned(id: string, pinned: boolean) {
+    const info = this.db.prepare("UPDATE memories SET pinned = ? WHERE id = ? AND status != 'superseded'").run(pinned ? 1 : 0, id);
+    if (!info.changes) throw new NotFoundException(`Erinnerung ${id} nicht gefunden`);
+    return { memory: this.toPublic(this.getRecordOrNull(id)!) };
+  }
+
+  /** Die ähnlichsten aktiven Erinnerungen, ohne sie aufzufrischen. */
+  async closest(query: string, space: string, limit: number): Promise<MemoryPublic[]> {
+    await this.fillMissingVectors();
+    const settings = this.getSettings();
+    return this.compare(space, await this.embeddings.embedQuery(query))
+      .map(({ record, score }) => ({ memory: this.toPublic(record, settings), score }))
+      .filter((m) => m.memory.status === 'current' && m.score >= CLOSEST_MIN)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, limit)
+      .map((m) => m.memory);
   }
 
   listMemories(filters: {

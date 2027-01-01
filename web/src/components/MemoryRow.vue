@@ -68,7 +68,7 @@ async function run(action: () => Promise<unknown>) {
           {{ memory.content }}
         </span>
         <span class="mt-0.5 block text-[13px] text-muted">
-          <template v-if="showIdentifier">{{ memory.identifier }} · </template><template v-if="memory.source === 'pattern'">Muster · </template>{{ memory.category }} ·
+          <template v-if="showIdentifier">{{ memory.identifier }} · </template><template v-if="memory.pinned">Immer dabei · </template><template v-if="memory.source === 'pattern'">Muster · </template>{{ memory.category }} ·
           {{ formatRelative(memory.updatedAt) }}
         </span>
       </span>
@@ -106,8 +106,15 @@ async function run(action: () => Promise<unknown>) {
       </dl>
 
       <div class="mt-5 flex flex-wrap gap-2">
-        <UiButton v-if="memory.status !== 'superseded'" :disabled="busy" @click="run(() => api.reinforce(memory.id))">
+        <UiButton v-if="memory.status !== 'superseded' && !memory.pinned" :disabled="busy" @click="run(() => api.reinforce(memory.id))">
           Auffrischen
+        </UiButton>
+        <UiButton
+          v-if="memory.status !== 'superseded'"
+          :disabled="busy"
+          @click="run(() => api.pin(memory.id, !memory.pinned))"
+        >
+          {{ memory.pinned ? 'Nicht mehr immer mitgeben' : 'Immer mitgeben' }}
         </UiButton>
         <UiButton
           v-if="previous.length && memory.status !== 'superseded'"
