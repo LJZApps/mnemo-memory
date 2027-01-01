@@ -1,0 +1,8 @@
+[
+  { "cue": "Arbeit an Questify", "hits": ["Wie ist der Stand bei Questify?", "Fix the crash in the Questify calendar", "Lass uns an der Questify App weitermachen"], "misses": ["Was koche ich heute Abend?", "Arbeit an der Steuererklärung", "Wie ist das Wetter in Berlin?"] },
+  { "cue": "Kochen oder Rezepte", "hits": ["Was koche ich heute Abend?", "Give me a pasta recipe", "Ich brauche eine Idee fürs Mittagessen"], "misses": ["Fix the login bug", "Wann ist meine Prüfung?", "Welches Handy soll ich kaufen?"] },
+  { "cue": "Reiseplanung für den Urlaub", "hits": ["Ich suche Flüge nach Lissabon", "Find me a hotel in Portugal", "Was sollte ich in den Koffer packen?"], "misses": ["Schreibe einen Unit-Test", "Wie lerne ich Algorithmen?", "Wie viele Kalorien hat ein Apfel?"] },
+  { "cue": "Prüfung in Algorithmen", "hits": ["Quiz me on sorting algorithms", "Ich will für die Klausur lernen", "Erklär mir den Dijkstra-Algorithmus"], "misses": ["Was koche ich heute Abend?", "Ändere die Farbe vom Button", "Find me a hotel in Portugal"] },
+  { "cue": "Geschenk für Mama", "hits": ["Was schenke ich meiner Mutter zum Geburtstag?", "Gift ideas for my mom", "Meine Mama hat nächste Woche Geburtstag"], "misses": ["Deploye die neue Version", "Gift ideas for my boss", "Wie ist das Wetter in Berlin?"] },
+  { "cue": "Server oder Coolify", "hits": ["Deploye die neue Version auf den Server", "The Coolify build failed", "Der Server hat kaum noch Speicherplatz"], "misses": ["Was koche ich heute Abend?", "Schreibe eine Mail an Sabine", "Quiz me on sorting algorithms"] }
+]

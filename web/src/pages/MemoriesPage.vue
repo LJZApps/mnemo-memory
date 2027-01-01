@@ -2,24 +2,30 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { Search } from 'lucide-vue-next';
 import MemoryRow from '@/components/MemoryRow.vue';
+import OpenRow from '@/components/OpenRow.vue';
 import UiButton from '@/components/UiButton.vue';
-import { api, type MemoryItem, type MemoryStatus } from '@/lib/api';
+import { api, type Handoff, type MemoryItem, type MemoryStatus, type Reminder } from '@/lib/api';
 import { errorMessage } from '@/lib/utils';
 
 const items = ref<MemoryItem[] | null>(null);
+const openItems = ref<Array<Handoff | Reminder>>([]);
 const error = ref('');
 const query = ref('');
 const identifier = ref('');
-const status = ref<MemoryStatus>('current');
+type Tab = MemoryStatus | 'open';
+const status = ref<Tab>('current');
 const openId = ref<string | null>(null);
 
-const tabs: Array<{ value: MemoryStatus; label: string; empty: string }> = [
+const tabs: Array<{ value: Tab; label: string; empty: string }> = [
   { value: 'current', label: 'Aktiv', empty: 'Keine aktiven Erinnerungen.' },
+  { value: 'open', label: 'Offen', empty: 'Keine Übergaben und keine Notizen, die auf ihr Thema warten.' },
   { value: 'faded', label: 'Verblasst', empty: 'Nichts ist verblasst.' },
   { value: 'superseded', label: 'Ersetzt', empty: 'Nichts wurde ersetzt.' },
 ];
 
-const identifiers = computed(() => [...new Set((items.value ?? []).map((m) => m.identifier))].sort());
+const identifiers = computed(() => 
+  [...new Set([...(items.value ?? []).map((m) => m.identifier), ...openItems.value.map((o) => o.space)])].sort(),
+);
 
 const matching = computed(() => {
   const q = query.value.trim().toLowerCase();
@@ -30,11 +36,22 @@ const matching = computed(() => {
   );
 });
 const visible = computed(() => matching.value.filter((m) => m.status === status.value));
-const count = (value: MemoryStatus) => matching.value.filter((m) => m.status === value).length;
+const matchingOpen = computed(() => {
+  const q = query.value.trim().toLowerCase();
+  return openItems.value.filter(
+    (o) =>
+      (!identifier.value || o.space === identifier.value) &&
+      (!q || ('title' in o ? `${o.title} ${o.state} ${o.nextStep}` : `${o.cue} ${o.content}`).toLowerCase().includes(q)),
+  );
+});
+const count = (value: Tab) =>
+  value === 'open' ? matchingOpen.value.length : matching.value.filter((m) => m.status === value).length;
 
 async function load() {
   try {
-    items.value = (await api.memories()).memories;
+    const [list, open] = await Promise.all([api.memories(), api.open()]);
+    items.value = list.memories;
+    openItems.value = [...open.handoffs, ...open.reminders];
     if (!identifiers.value.includes(identifier.value)) identifier.value = '';
     error.value = '';
   } catch (err) {
@@ -58,7 +75,7 @@ onUnmounted(() => window.removeEventListener('focus', load));
     <UiButton class="mt-4" @click="load">Erneut versuchen</UiButton>
   </div>
 
-  <div v-else-if="items && !items.length" class="py-16">
+  <div v-else-if="items && !items.length && !openItems.length" class="py-16">
     <p class="text-xl font-semibold tracking-tight">Noch keine Erinnerungen</p>
     <p class="mt-1 max-w-md text-muted">Verbinde eine KI. Was sie sich merkt, erscheint hier.</p>
     <a href="#/verbinden" class="mt-6 inline-flex h-9 items-center rounded-lg bg-fg px-3.5 text-sm font-medium text-bg">
@@ -87,7 +104,7 @@ onUnmounted(() => window.removeEventListener('focus', load));
       </select>
     </div>
 
-    <div class="mt-5 mb-2 flex gap-5 text-sm" role="group" aria-label="Status">
+    <div class="mt-5 mb-2 flex flex-wrap gap-x-5 gap-y-1 text-sm" role="group" aria-label="Status">
       <button
         v-for="tab in tabs"
         :key="tab.value"
@@ -101,7 +118,17 @@ onUnmounted(() => window.removeEventListener('focus', load));
       </button>
     </div>
 
-    <ul v-if="visible.length">
+    <ul v-if="status === 'open' && matchingOpen.length">
+      <OpenRow
+        v-for="o in matchingOpen"
+        :key="o.id"
+        :item="o"
+        :open="openId === o.id"
+        @toggle="openId = openId === o.id ? null : o.id"
+        @changed="load"
+      />
+    </ul>
+    <ul v-else-if="visible.length">
       <MemoryRow
         v-for="m in visible"
         :key="m.id"

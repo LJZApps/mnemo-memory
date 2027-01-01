@@ -2,6 +2,7 @@ import { All, Controller, Req, Res } from '@nestjs/common';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { AuthService } from '../auth/auth.service';
 import { baseUrl, originAllowed } from '../auth/http';
+import { ContinuityService } from '../memory/continuity.service';
 import { MemoryEngineService } from '../memory/memory-engine.service';
 import { createMcpServer } from './mcp-server';
 
@@ -14,6 +15,7 @@ const rpcError = (code: number, message: string) => ({ jsonrpc: '2.0', error: { 
 export class McpController {
   constructor(
     private readonly engine: MemoryEngineService,
+    private readonly continuity: ContinuityService,
     private readonly auth: AuthService,
   ) {}
 
@@ -42,7 +44,7 @@ export class McpController {
     if (at === -1) raw.push('Accept', ACCEPT);
     else raw[at + 1] = ACCEPT;
 
-    const server = createMcpServer(this.engine, caller);
+    const server = createMcpServer(this.engine, this.continuity, caller);
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     for (const [name, value] of Object.entries(reply.getHeaders())) reply.raw.setHeader(name, value as string);
     reply.hijack();

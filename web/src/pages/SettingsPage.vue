@@ -37,8 +37,8 @@ const fields: Array<{
   },
   {
     key: 'patternThreshold',
-    label: 'Muster ab',
-    hint: 'So oft muss sich Ähnliches wiederholen, damit daraus ein Muster wird.',
+    label: 'Zusammenfassen ab',
+    hint: 'So oft muss sich Ähnliches wiederholen, bis Mnemo die KI bittet, daraus eine Erinnerung zu machen.',
     min: 2,
     max: 10,
     step: 1,

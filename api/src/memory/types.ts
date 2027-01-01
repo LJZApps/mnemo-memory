@@ -19,6 +19,8 @@ export interface MemoryRecord {
   sourceIds: string[];
   /** App, die diese Erinnerung gespeichert hat. */
   client: string | null;
+  /** Gehört in jedes Briefing und verblasst nie. */
+  pinned: boolean;
   createdAt: string;
   updatedAt: string;
   lastAccessedAt: string;
@@ -73,9 +75,40 @@ export interface RememberInput {
   category?: string;
   topic?: string;
   replaces?: string;
+  always?: boolean;
 }
 
 export interface RecallInput {
   query: string;
   limit?: number;
+}
+
+export interface HandoffInput {
+  title: string;
+  state: string;
+  nextStep: string;
+  decisions?: string[];
+}
+
+export interface Handoff {
+  id: string;
+  space: string;
+  title: string;
+  state: string;
+  nextStep: string;
+  decisions: string[];
+  client: string | null;
+  createdAt: string;
+  resumedAt: string | null;
+  resumedBy: string | null;
+}
+
+/** Taucht auf, sobald das Thema fällt. */
+export interface Reminder {
+  id: string;
+  space: string;
+  cue: string;
+  content: string;
+  client: string | null;
+  createdAt: string;
 }

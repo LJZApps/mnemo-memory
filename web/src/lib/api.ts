@@ -17,9 +17,32 @@ export interface MemoryItem {
   replacesId: string | null;
   patternCount: number;
   client: string | null;
+  pinned: boolean;
   createdAt: string;
   updatedAt: string;
   lastAccessedAt: string;
+}
+
+export interface Handoff {
+  id: string;
+  space: string;
+  title: string;
+  state: string;
+  nextStep: string;
+  decisions: string[];
+  client: string | null;
+  createdAt: string;
+  resumedAt: string | null;
+  resumedBy: string | null;
+}
+
+export interface Reminder {
+  id: string;
+  space: string;
+  cue: string;
+  content: string;
+  client: string | null;
+  createdAt: string;
 }
 
 export interface Settings {
@@ -79,6 +102,9 @@ export const api = {
   memories: () => req<{ memories: MemoryItem[] }>('/memories'),
   memory: (id: string) => req<{ previous: MemoryItem[]; supersededBy: MemoryItem | null }>(`/memories/${id}`),
   reinforce: (id: string) => req(`/memories/${id}/reinforce`, 'POST'),
+  pin: (id: string, pinned: boolean) => req(`/memories/${id}/pin`, 'POST', { pinned }),
+  open: () => req<{ handoffs: Handoff[]; reminders: Reminder[] }>('/open'),
+  deleteOpen: (id: string) => req(`/open/${id}`, 'DELETE'),
   deleteMemory: (id: string, restorePrevious = false) =>
     req(`/memories/${id}?restorePrevious=${restorePrevious}`, 'DELETE'),
   settings: () => req<Settings>('/settings'),

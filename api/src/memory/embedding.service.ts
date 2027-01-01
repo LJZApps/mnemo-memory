@@ -48,3 +48,8 @@ export function similarity(a: Float32Array, b: Float32Array): number {
   for (let i = 0; i < a.length; i++) dot += a[i] * b[i];
   return dot;
 }
+
+export const toBlob = (v: Float32Array) => new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
+
+/** Kopiert, weil SQLite den Puffer nicht auf 4 Byte ausrichtet. */
+export const fromBlob = (b: Uint8Array) => new Float32Array(Uint8Array.from(b).buffer);
