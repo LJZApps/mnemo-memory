@@ -1,9 +1,10 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException, OnModuleInit } from '@nestjs/common';
 import * as crypto from 'node:crypto';
 import { DatabaseService } from '../db/database.service';
-import { cosineSimilarity, embed } from './embedding';
+import { EmbeddingService, similarity, VECTOR_MODEL } from './embedding.service';
 import type {
   ActivityEntry,
+  Caller,
   EngineSettings,
   MemoryPublic,
   MemoryRecord,
@@ -12,9 +13,52 @@ import type {
   ScoredMemory,
 } from './types';
 
+/*
+ * Schwellen für EmbeddingGemma, gemessen mit `npm run bench`.
+ * Ein anderes Modell braucht neue Werte.
+ */
+const RECALL_MIN = 0.54;
+const REINFORCE_MIN = 0.58;
+const RELATED_MIN = 0.65;
+const REPEAT_MIN = 0.8;
+
+const words = (text: string) => new Set(text.toLowerCase().match(/[\p{L}\p{N}][\p{L}\p{N}._-]{3,}/gu) ?? []);
+
 @Injectable()
-export class MemoryEngineService {
-  constructor(private readonly dbService: DatabaseService) {}
+export class MemoryEngineService implements OnModuleInit {
+  constructor(
+    private readonly dbService: DatabaseService,
+    private readonly embeddings: EmbeddingService,
+  ) {}
+
+  async onModuleInit() {
+    await this.fillMissingVectors();
+  }
+
+  /** Berechnet Vektoren für Einträge, die aus einer älteren Version stammen. */
+  private async fillMissingVectors() {
+    const rows = this.db
+      .prepare('SELECT id, content FROM memories WHERE vector_model IS NOT ?')
+      .all(VECTOR_MODEL) as Array<{ id: string; content: string }>;
+    for (const row of rows) this.saveVector(row.id, await this.embeddings.embedMemory(row.content));
+  }
+
+  private saveVector(id: string, vector: Float32Array) {
+    this.db
+      .prepare('UPDATE memories SET vector = ?, vector_model = ? WHERE id = ?')
+      .run(new Uint8Array(vector.buffer, vector.byteOffset, vector.byteLength), VECTOR_MODEL, id);
+  }
+
+  /** Alle nicht ersetzten Erinnerungen mit ihrer Ähnlichkeit zum Vektor. */
+  private compare(space: string, vector: Float32Array) {
+    return this.db
+      .prepare("SELECT * FROM memories WHERE identifier = ? AND status != 'superseded' AND vector_model = ?")
+      .all(space, VECTOR_MODEL)
+      .map((row: any) => ({
+        record: this.rowToRecord(row),
+        score: similarity(vector, new Float32Array(Uint8Array.from(row.vector as Uint8Array).buffer)),
+      }));
+  }
 
   private get db() {
     return this.dbService.db;
@@ -37,7 +81,7 @@ export class MemoryEngineService {
       supersededById: row.superseded_by_id,
       patternCount: row.pattern_count,
       sourceIds: JSON.parse(row.source_ids_json || '[]'),
-      embedding: row.embedding_json ? JSON.parse(row.embedding_json) : null,
+      client: row.client,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
       lastAccessedAt: row.last_accessed_at,
@@ -96,10 +140,9 @@ export class MemoryEngineService {
   }
 
   private toPublic(record: MemoryRecord, settings = this.getSettings()): MemoryPublic {
-    const { embedding, ...rest } = record;
     const { effectiveStrength, ageDays, computedStatus } = this.computeEffectiveStrength(record, settings);
     return {
-      ...rest,
+      ...record,
       status: record.status === 'superseded' ? 'superseded' : computedStatus,
       effectiveStrength,
       ageDays,
@@ -121,98 +164,108 @@ export class MemoryEngineService {
       .run(`act_${crypto.randomBytes(6).toString('hex')}`, identifier, type, summary, memoryId, JSON.stringify(meta), new Date().toISOString());
   }
 
-  remember(input: RememberInput) {
+  async remember(input: RememberInput, caller: Caller) {
     const { source } = input;
-    const identifier = input.identifier.trim();
+    const { space } = caller;
     const content = input.content.trim();
-    if (!identifier || !content) throw new BadRequestException('identifier und content dürfen nicht leer sein.');
-
-    const settings = this.getSettings();
+    if (!content) throw new BadRequestException('content darf nicht leer sein.');
     const category = input.category?.trim() || 'Wissen';
     const topicKey = input.topic?.trim() || null;
-    const now = new Date().toISOString();
-    const id = `mem_${crypto.randomBytes(6).toString('hex')}`;
+    const vector = await this.embeddings.embedMemory(content);
 
-    let replaced: MemoryRecord | null = null;
-    if (input.replaces) {
-      replaced = this.getRecordOrNull(input.replaces);
-      if (!replaced || replaced.identifier !== identifier) {
-        throw new NotFoundException(`Erinnerung ${input.replaces} nicht gefunden`);
+    return this.dbService.transaction(() => {
+      const settings = this.getSettings();
+      const now = new Date().toISOString();
+      const replaced = input.replaces ? this.replaceable(input.replaces, source, space) : null;
+      const related = this.compare(space, vector)
+        .filter((m) => m.record.id !== replaced?.id && m.score >= RELATED_MIN)
+        .sort((a, b) => b.score - a.score);
+
+      // Wortgleiches wird aufgefrischt statt doppelt gespeichert.
+      const known = related.find((m) => m.record.content.toLowerCase() === content.toLowerCase())?.record;
+      if (known && !replaced) {
+        this.db
+          .prepare(
+            `UPDATE memories SET strength = 1.0, status = 'current', pattern_count = pattern_count + 1,
+             last_accessed_at = ?, updated_at = ? WHERE id = ?`,
+          )
+          .run(now, now, known.id);
+        this.logActivity(space, 'reinforced', `Erneut gehört: „${content}“`, known.id, { client: caller.client });
+        return {
+          memory: this.toPublic(this.getRecordOrNull(known.id)!, settings),
+          alreadyKnown: true,
+          replaced: null,
+          pattern: null,
+          similar: [],
+        };
       }
-      if (replaced.status === 'superseded') {
-        throw new BadRequestException(`${replaced.id} wurde bereits durch ${replaced.supersededById} ersetzt.`);
+
+      const id = `mem_${crypto.randomBytes(6).toString('hex')}`;
+      const base = { space, content, category, topicKey, vector, now, client: caller.client };
+      this.insertMemory({ ...base, id, source, replacesId: replaced?.id });
+
+      if (replaced) {
+        this.db
+          .prepare("UPDATE memories SET status = 'superseded', superseded_by_id = ?, updated_at = ? WHERE id = ?")
+          .run(id, now, replaced.id);
+        this.logActivity(space, 'superseded', `Ersetzt: „${replaced.content}“ → „${content}“`, id, {
+          previousId: replaced.id,
+          client: caller.client,
+        });
+      } else {
+        this.logActivity(space, 'ingested', `Gelernt: „${content}“`, id, { client: caller.client });
       }
-      // Annahmen eines Agenten überschreiben nie, was der Nutzer selbst gesagt hat.
-      if (source === 'agent' && replaced.source === 'user') {
-        throw new BadRequestException('Eine Agent-Annahme kann keine Nutzer-Aussage ersetzen.');
+
+      // Wiederholt sich eine Aussage in anderen Worten oft genug, wird daraus ein Muster.
+      let pattern: MemoryPublic | null = null;
+      const repeats = related.filter((m) => m.score >= REPEAT_MIN).map((m) => m.record);
+      const count = repeats.length + 1;
+      if (!replaced && count >= settings.patternThreshold && !repeats.some((m) => m.source === 'pattern')) {
+        const patternId = `mem_pat_${crypto.randomBytes(5).toString('hex')}`;
+        this.insertMemory({
+          ...base,
+          id: patternId,
+          source: 'pattern',
+          patternCount: count,
+          sourceIds: [id, ...repeats.map((m) => m.id)],
+        });
+        pattern = this.toPublic(this.getRecordOrNull(patternId)!, settings);
+        this.logActivity(space, 'pattern', `Muster verdichtet (${count}×): ${content}`, patternId);
       }
+
+      return {
+        memory: this.toPublic(this.getRecordOrNull(id)!, settings),
+        alreadyKnown: false,
+        replaced: replaced ? this.toPublic(this.getRecordOrNull(replaced.id)!, settings) : null,
+        pattern,
+        similar: related.slice(0, 5).map((m) => this.toPublic(m.record, settings)),
+      };
+    });
+  }
+
+  private replaceable(id: string, source: RememberInput['source'], space: string): MemoryRecord {
+    const target = this.getRecordOrNull(id);
+    if (!target || target.identifier !== space) throw new NotFoundException(`Erinnerung ${id} nicht gefunden`);
+    if (target.status === 'superseded') {
+      throw new BadRequestException(`${id} wurde bereits durch ${target.supersededById} ersetzt.`);
     }
-
-    const vector = embed(`${content} ${category} ${topicKey ?? ''}`);
-    const similar = this.db
-      .prepare("SELECT * FROM memories WHERE identifier = ? AND status != 'superseded'")
-      .all(identifier)
-      .map((r) => this.rowToRecord(r))
-      .filter((m) => m.id !== replaced?.id)
-      .map((m) => ({ record: m, score: m.embedding ? cosineSimilarity(vector, m.embedding) : 0 }))
-      .filter((m) => m.score >= 0.4 || (topicKey !== null && m.record.topicKey === topicKey))
-      .sort((a, b) => b.score - a.score);
-
-    this.insertMemory({ id, identifier, content, source, category, topicKey, vector, now, replacesId: replaced?.id });
-
-    if (replaced) {
-      this.db
-        .prepare("UPDATE memories SET status = 'superseded', superseded_by_id = ?, updated_at = ? WHERE id = ?")
-        .run(id, now, replaced.id);
-      this.logActivity(identifier, 'superseded', `Ersetzt: „${replaced.content}“ → „${content}“`, id, {
-        previousId: replaced.id,
-        source,
-      });
-    } else {
-      this.logActivity(identifier, 'ingested', `Gelernt (${source}): „${content}“`, id, { category, topicKey });
+    // Annahmen eines Agenten überschreiben nie, was der Nutzer selbst gesagt hat.
+    if (source === 'agent' && target.source === 'user') {
+      throw new BadRequestException('Eine Agent-Annahme kann keine Nutzer-Aussage ersetzen.');
     }
-
-    // Wiederholt sich eine Aussage oft genug, wird daraus ein Muster.
-    let pattern: MemoryPublic | null = null;
-    const repeats = similar.filter((m) => m.score >= 0.62);
-    const observations = repeats.filter((m) => m.record.source !== 'pattern');
-    const hasPattern = repeats.length > observations.length;
-    if (!replaced && !hasPattern && observations.length + 1 >= settings.patternThreshold) {
-      const count = observations.length + 1;
-      const patternId = `mem_pat_${crypto.randomBytes(5).toString('hex')}`;
-      this.insertMemory({
-        id: patternId,
-        identifier,
-        content,
-        source: 'pattern',
-        category,
-        topicKey,
-        vector,
-        now,
-        patternCount: count,
-        sourceIds: [id, ...observations.map((m) => m.record.id)],
-      });
-      pattern = this.toPublic(this.getRecordOrNull(patternId)!, settings);
-      this.logActivity(identifier, 'pattern', `Muster verdichtet (${count}×): ${content}`, patternId);
-    }
-
-    return {
-      memory: this.toPublic(this.getRecordOrNull(id)!, settings),
-      replaced: replaced ? this.toPublic(this.getRecordOrNull(replaced.id)!, settings) : null,
-      pattern,
-      similar: similar.slice(0, 5).map((m) => this.toPublic(m.record, settings)),
-    };
+    return target;
   }
 
   private insertMemory(m: {
     id: string;
-    identifier: string;
+    space: string;
     content: string;
     source: MemoryRecord['source'];
     category: string;
     topicKey: string | null;
-    vector: number[];
+    vector: Float32Array;
     now: string;
+    client: string | null;
     replacesId?: string;
     patternCount?: number;
     sourceIds?: string[];
@@ -222,12 +275,12 @@ export class MemoryEngineService {
         `INSERT INTO memories (
           id, identifier, content, raw_text, source, status, category, topic_key,
           confidence, strength, access_count, replaces_id, superseded_by_id,
-          pattern_count, source_ids_json, embedding_json, created_at, updated_at, last_accessed_at
+          pattern_count, source_ids_json, client, created_at, updated_at, last_accessed_at
         ) VALUES (?, ?, ?, ?, ?, 'current', ?, ?, ?, 1.0, 0, ?, NULL, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         m.id,
-        m.identifier,
+        m.space,
         m.content,
         m.content,
         m.source,
@@ -237,57 +290,53 @@ export class MemoryEngineService {
         m.replacesId ?? null,
         m.patternCount ?? 1,
         JSON.stringify(m.sourceIds ?? []),
-        JSON.stringify(m.vector),
+        m.client,
         m.now,
         m.now,
         m.now,
       );
+    this.saveVector(m.id, m.vector);
   }
 
-  /** Sucht passende Erinnerungen und verstärkt die gefundenen. */
-  recall(input: RecallInput): ScoredMemory[] {
-    const identifier = input.identifier.trim();
+  /** Liefert nur, was wirklich passt, und frischt nur sichere Treffer auf. */
+  async recall(input: RecallInput, caller: Caller): Promise<ScoredMemory[]> {
     const query = input.query.trim();
     const limit = Math.max(1, Math.min(25, input.limit ?? 6));
+    await this.fillMissingVectors();
+    const vector = await this.embeddings.embedQuery(query);
     const settings = this.getSettings();
-    const queryVector = embed(query);
-    const queryTokens = query
-      .toLowerCase()
-      .split(/[^\p{L}\p{N}]+/u)
-      .filter((w) => w.length > 2);
+    const queryWords = words(query);
 
-    const scored: ScoredMemory[] = [];
-    const rows = this.db.prepare("SELECT * FROM memories WHERE identifier = ? AND status != 'superseded'").all(identifier);
-    for (const row of rows) {
-      const rec = this.rowToRecord(row);
-      const pub = this.toPublic(rec, settings);
-      if (pub.status === 'faded') continue;
-
-      const semantic = rec.embedding ? cosineSimilarity(queryVector, rec.embedding) : 0;
-      const hay = `${rec.content} ${rec.rawText} ${rec.category} ${rec.topicKey ?? ''}`.toLowerCase();
-      const hits = queryTokens.filter((t) => hay.includes(t)).length;
-      const lexical = queryTokens.length > 0 ? hits / queryTokens.length : 0;
-
-      const relevance = Math.min(1, semantic * 0.65 + lexical * 0.45);
-      const recency = Math.pow(0.5, pub.ageDays / Math.max(1, settings.halfLifeDays * 1.6));
-      const boost = rec.source === 'pattern' ? 1.12 : 1;
-      const score = Math.min(1, (relevance * 0.62 + pub.effectiveStrength * 0.28 + recency * 0.1) * boost);
-      scored.push({ ...pub, score: Number(score.toFixed(3)) });
+    const results: ScoredMemory[] = [];
+    for (const { record, score } of this.compare(caller.space, vector)) {
+      const memory = this.toPublic(record, settings);
+      if (memory.status === 'faded') continue;
+      // Gleiche Wörter zählen zusätzlich, damit auch Namen und Kürzel sicher gefunden werden.
+      const memoryWords = words(`${record.content} ${record.topicKey ?? ''}`);
+      const shared = [...queryWords].filter((w) => memoryWords.has(w)).length;
+      const relevance = score + (queryWords.size ? 0.08 * (shared / queryWords.size) : 0);
+      if (relevance < RECALL_MIN) continue;
+      // Die Stärke entscheidet nur zwischen ähnlich guten Treffern.
+      results.push({ ...memory, relevance, score: relevance + 0.03 * memory.effectiveStrength });
     }
+    results.sort((a, b) => b.score - a.score).splice(limit);
 
-    const results = scored.sort((a, b) => b.score - a.score).slice(0, limit);
-    if (results.length > 0) {
+    const certain = results.filter((m) => m.relevance >= REINFORCE_MIN);
+    if (certain.length) {
       const now = new Date().toISOString();
-      const reinforce = this.db.prepare(
-        'UPDATE memories SET access_count = access_count + 1, strength = MIN(1.0, strength + 0.08), last_accessed_at = ? WHERE id = ?',
-      );
-      for (const m of results) reinforce.run(now, m.id);
-      this.logActivity(
-        identifier,
-        'recalled',
-        `Abgerufen (${results.length}) für „${query.slice(0, 50)}“`,
-        results[0].id,
-      );
+      this.dbService.transaction(() => {
+        const reinforce = this.db.prepare(
+          'UPDATE memories SET access_count = access_count + 1, strength = MIN(1.0, strength + 0.08), last_accessed_at = ? WHERE id = ?',
+        );
+        for (const m of certain) reinforce.run(now, m.id);
+        this.logActivity(
+          caller.space,
+          'recalled',
+          `Abgerufen (${results.length}) für „${query.slice(0, 50)}“`,
+          certain[0].id,
+          { client: caller.client },
+        );
+      });
     }
     return results;
   }

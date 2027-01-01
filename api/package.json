@@ -6,10 +6,12 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/main.js",
     "start:prod": "node dist/main.js",
+    "bench": "node bench/run.mjs",
     "start:dev": "node --watch dist/main.js"
   },
   "dependencies": {
     "@fastify/static": "^10.1.2",
+    "@huggingface/transformers": "^4.4.0",
     "@modelcontextprotocol/sdk": "^1.32.3",
     "@nestjs/common": "^11.0.0",
     "@nestjs/core": "^11.0.0",

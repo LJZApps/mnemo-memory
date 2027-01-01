@@ -1,8 +1,7 @@
-import { Injectable, OnModuleInit } from '@nestjs/common';
+import { Injectable, OnModuleDestroy } from '@nestjs/common';
 import { DatabaseSync } from 'node:sqlite';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { EMBEDDING_DIMS, embed } from '../memory/embedding';
 import type { EngineSettings } from '../memory/types';
 
 export const DEFAULT_SETTINGS: EngineSettings = {
@@ -13,22 +12,63 @@ export const DEFAULT_SETTINGS: EngineSettings = {
 };
 
 @Injectable()
-export class DatabaseService implements OnModuleInit {
-  db!: DatabaseSync;
+export class DatabaseService implements OnModuleDestroy {
+  readonly db: DatabaseSync;
+  private readonly backupTimer: NodeJS.Timeout;
   private readonly dataDir: string;
 
   constructor() {
-    this.dataDir = path.resolve(process.cwd(), 'data');
-  }
-
-  onModuleInit() {
+    this.dataDir = path.resolve(process.env.DATA_DIR ?? 'data');
     fs.mkdirSync(this.dataDir, { recursive: true });
     const dbPath = path.join(this.dataDir, 'mnemo.sqlite');
     this.db = new DatabaseSync(dbPath);
     this.db.exec('PRAGMA journal_mode = WAL;');
     this.db.exec('PRAGMA foreign_keys = ON;');
+    this.db.exec('PRAGMA busy_timeout = 5000;');
     this.createSchema();
     this.dropProviderData();
+    this.backup();
+    this.backupTimer = setInterval(() => this.backup(), 3_600_000).unref();
+  }
+
+  onModuleDestroy() {
+    clearInterval(this.backupTimer);
+    this.db.close();
+  }
+
+  /** Legt höchstens einmal am Tag einen in sich stimmigen Schnappschuss an und behält die letzten sieben. */
+  private backup() {
+    try {
+      const dir = path.join(this.dataDir, 'backups');
+      fs.mkdirSync(dir, { recursive: true });
+      const file = path.join(dir, `mnemo-${new Date().toISOString().slice(0, 10)}.sqlite`);
+      if (fs.existsSync(file)) return;
+      fs.rmSync(`${file}.tmp`, { force: true });
+      this.db.prepare('VACUUM INTO ?').run(`${file}.tmp`);
+      fs.renameSync(`${file}.tmp`, file);
+      const old = fs.readdirSync(dir).filter((f) => /^mnemo-[\d-]+\.sqlite$/.test(f)).sort().slice(0, -7);
+      for (const name of old) fs.rmSync(path.join(dir, name));
+    } catch (err) {
+      console.error('Backup fehlgeschlagen:', err);
+    }
+  }
+
+  /** Alles oder nichts. */
+  transaction<T>(work: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = work();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  private addColumn(table: string, column: string, definition: string) {
+    const columns = this.db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+    if (!columns.some((c) => c.name === column)) this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
   }
 
   private createSchema() {
@@ -103,6 +143,11 @@ export class DatabaseService implements OnModuleInit {
       );
     `);
 
+    this.addColumn('memories', 'vector', 'BLOB');
+    this.addColumn('memories', 'vector_model', 'TEXT');
+    this.addColumn('memories', 'client', 'TEXT');
+    this.addColumn('api_keys', 'space', "TEXT NOT NULL DEFAULT 'default'");
+
     const row = this.db.prepare('SELECT value_json FROM settings WHERE key = ?').get('engine') as
       | { value_json: string }
       | undefined;
@@ -118,7 +163,7 @@ export class DatabaseService implements OnModuleInit {
     return JSON.parse(row.value_json);
   }
 
-  /** Ältere Datenbanken: Provider-Einstellungen samt API-Key entfernen, fremde Vektoren lokal neu berechnen. */
+  /** Ältere Datenbanken: Provider-Einstellungen samt API-Key entfernen. */
   private dropProviderData() {
     const row = this.db.prepare('SELECT value_json FROM settings WHERE key = ?').get('engine') as { value_json: string };
     let stored: Record<string, unknown> = {};
@@ -134,16 +179,5 @@ export class DatabaseService implements OnModuleInit {
     this.db.prepare('UPDATE settings SET value_json = ? WHERE key = ?').run(JSON.stringify(clean), 'engine');
     // Sonst bliebe ein alter API-Key im Write-Ahead-Log lesbar.
     this.db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
-
-    const foreign = this.db
-      .prepare(
-        `SELECT id, content, category, topic_key FROM memories
-         WHERE embedding_json IS NULL OR json_array_length(embedding_json) != ?`,
-      )
-      .all(EMBEDDING_DIMS) as Array<{ id: string; content: string; category: string; topic_key: string | null }>;
-    const update = this.db.prepare('UPDATE memories SET embedding_json = ? WHERE id = ?');
-    for (const m of foreign) {
-      update.run(JSON.stringify(embed(`${m.content} ${m.category} ${m.topic_key ?? ''}`)), m.id);
-    }
   }
 }

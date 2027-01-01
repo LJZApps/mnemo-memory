@@ -22,7 +22,8 @@ const ink = computed(() => ({
 
 const origin = computed(() => {
   if (props.memory.source === 'pattern') return `Muster, ${props.memory.patternCount}× beobachtet`;
-  return props.memory.source === 'agent' ? 'Annahme der KI' : 'Vom Nutzer';
+  const who = props.memory.source === 'agent' ? 'Annahme der KI' : 'Von dir';
+  return props.memory.patternCount > 1 ? `${who}, ${props.memory.patternCount}× gehört` : who;
 });
 
 watch(
@@ -78,11 +79,15 @@ async function run(action: () => Promise<unknown>) {
       <dl class="grid grid-cols-[auto_1fr] gap-x-6 gap-y-1.5">
         <dt class="text-muted">Herkunft</dt>
         <dd>{{ origin }}</dd>
+        <template v-if="memory.client">
+          <dt class="text-muted">Gespeichert von</dt>
+          <dd class="wrap-break-word">{{ memory.client }}</dd>
+        </template>
         <template v-if="memory.rawText !== memory.content">
           <dt class="text-muted">Original</dt>
           <dd class="wrap-break-word">{{ memory.rawText }}</dd>
         </template>
-        <dt class="text-muted">Gespeichert</dt>
+        <dt class="text-muted">Gespeichert am</dt>
         <dd>{{ formatDate(memory.createdAt) }}</dd>
         <dt class="text-muted">Abgerufen</dt>
         <dd>{{ memory.accessCount ? `${memory.accessCount}×, zuletzt ${formatRelative(memory.lastAccessedAt)}` : 'Noch nie' }}</dd>

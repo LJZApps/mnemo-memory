@@ -14,6 +14,9 @@ async function bootstrap() {
     new FastifyAdapter({ logger: false }),
   );
 
+  // Schließt die Datenbank sauber, wenn der Container gestoppt wird.
+  app.enableShutdownHooks();
+
   const fastify = app.getHttpAdapter().getInstance();
 
   // Browser-Clients brauchen CORS, aber nur für MCP und OAuth, nie für die Verwaltungs-API.

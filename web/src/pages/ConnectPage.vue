@@ -16,6 +16,7 @@ const isPublic =
 const settings = ref<Settings | null>(null);
 const keys = ref<ApiKey[]>([]);
 const newName = ref('');
+const newSpace = ref('');
 const secret = ref<string | null>(null);
 const selected = ref('muse');
 const busy = ref(false);
@@ -48,8 +49,9 @@ onMounted(() => run(load));
 
 const createKey = () =>
   run(async () => {
-    secret.value = (await api.createKey(newName.value)).secret;
+    secret.value = (await api.createKey(newName.value, newSpace.value)).secret;
     newName.value = '';
+    newSpace.value = '';
     await load();
   });
 
@@ -130,6 +132,7 @@ const setProtection = (enabled: boolean) =>
           <p class="truncate">{{ k.name }}</p>
           <p class="text-[13px] text-muted">
             <span class="font-mono">{{ k.prefix }}</span> ·
+            <template v-if="k.space !== 'default'">Gedächtnis „{{ k.space }}“ ·</template>
             {{ k.lastUsedAt ? `genutzt ${formatRelative(k.lastUsedAt)}` : `erstellt ${formatDate(k.createdAt)}` }}
           </p>
         </div>
@@ -144,14 +147,21 @@ const setProtection = (enabled: boolean) =>
       </li>
     </ul>
 
-    <form class="mt-4 flex gap-2" @submit.prevent="createKey">
+    <form class="mt-4 flex flex-wrap gap-2" @submit.prevent="createKey">
       <input
         v-model="newName"
         placeholder="Name, z. B. Muse"
         aria-label="Name des neuen Schlüssels"
         maxlength="60"
         required
-        class="h-9 min-w-0 flex-1 rounded-lg border bg-transparent px-3 text-sm placeholder:text-muted"
+        class="h-9 min-w-40 flex-1 rounded-lg border bg-transparent px-3 text-sm placeholder:text-muted"
+      />
+      <input
+        v-model="newSpace"
+        placeholder="Eigenes Gedächtnis (optional)"
+        aria-label="Eigenes Gedächtnis, leer lassen für das gemeinsame"
+        maxlength="60"
+        class="h-9 min-w-40 flex-1 rounded-lg border bg-transparent px-3 text-sm placeholder:text-muted"
       />
       <UiButton type="submit" :disabled="busy">Schlüssel erstellen</UiButton>
     </form>
