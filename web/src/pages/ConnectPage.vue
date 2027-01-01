@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
+import AppAccess from '@/components/AppAccess.vue';
 import ConfirmButton from '@/components/ConfirmButton.vue';
 import CopyBlock from '@/components/CopyBlock.vue';
 import UiButton from '@/components/UiButton.vue';
@@ -103,13 +104,15 @@ const setProtection = (enabled: boolean) =>
     </div>
   </section>
 
+  <AppAccess />
+
   <section v-if="settings" class="mt-12 border-t pt-8">
     <div class="flex items-start justify-between gap-6">
       <div>
         <h2 id="protection" class="font-medium">Zugriffsschutz</h2>
         <p class="text-sm text-muted">
           <template v-if="settings.lockedByEnv">Durch MNEMO_KEY dauerhaft aktiv.</template>
-          <template v-else-if="settings.enforceApiKeys">Nur mit Schlüssel erreichbar, auch diese Oberfläche.</template>
+          <template v-else-if="settings.enforceApiKeys">Nur mit Schlüssel erreichbar. Ein Schlüssel öffnet alles, auch diese Oberfläche.</template>
           <template v-else>Aus. Wer die Adresse kennt, kann alle Erinnerungen lesen und löschen.</template>
         </p>
       </div>

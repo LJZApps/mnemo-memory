@@ -1,3 +1,5 @@
+import { AREA_LABELS, AREAS, type Area } from '../memory/areas';
+
 const escape = (value: string) =>
   value.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
@@ -27,8 +29,12 @@ const page = (title: string, body: string) => `<!doctype html>
   h1 { margin: 0 0 8px; font-size: 20px; font-weight: 600; letter-spacing: -.01em; overflow-wrap: anywhere; }
   p { margin: 0 0 24px; color: var(--muted); overflow-wrap: anywhere; }
   label { display: block; margin-bottom: 6px; font-size: 14px; }
-  input, button { width: 100%; height: 42px; border-radius: 8px; font: inherit; }
-  input { padding: 0 12px; border: 1px solid var(--line); background: none; color: inherit; }
+  fieldset { margin: 0 0 24px; padding: 0; border: 0; }
+  legend { margin-bottom: 6px; padding: 0; font-size: 14px; }
+  .check { display: flex; align-items: center; gap: 10px; margin: 0; padding: 5px 0; font-size: 15px; }
+  .check input { width: 17px; height: 17px; margin: 0; accent-color: var(--fg); }
+  input:not([type=checkbox]), button { width: 100%; height: 42px; border-radius: 8px; font: inherit; }
+  input:not([type=checkbox]) { padding: 0 12px; border: 1px solid var(--line); background: none; color: inherit; }
   button { margin-top: 12px; border: 0; background: var(--fg); color: var(--bg); font-weight: 500; cursor: pointer; }
   :focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
   [role=alert] { margin: 8px 0 0; color: var(--bad); font-size: 14px; }
@@ -37,7 +43,7 @@ const page = (title: string, body: string) => `<!doctype html>
 <body><main>${body}</main></body>
 </html>`;
 
-export function consentPage(client: string, redirectUri: string, params: Record<string, unknown>, error?: string): string {
+export function consentPage(client: string, redirectUri: string, params: Record<string, unknown>, areas: Area[], error?: string): string {
   const hidden = FORWARDED.filter((name) => typeof params[name] === 'string')
     .map((name) => `<input type="hidden" name="${name}" value="${escape(params[name] as string)}">`)
     .join('');
@@ -45,8 +51,11 @@ export function consentPage(client: string, redirectUri: string, params: Record<
   return page(
     'Mnemo verbinden',
     `<h1>${escape(client)} verbinden</h1>
-<p>Die App kann danach Erinnerungen lesen, speichern und löschen. Weiter geht es auf ${escape(url.host || url.protocol)}.</p>
+<p>Die App kann in den gewählten Bereichen lesen, speichern und löschen. Weiter geht es auf ${escape(url.host || url.protocol)}.</p>
 <form method="post" action="/oauth/authorize">${hidden}
+<fieldset><legend>Bereiche</legend>
+${AREAS.map((a) => `<label class="check"><input type="checkbox" name="areas" value="${a}"${areas.includes(a) ? ' checked' : ''}>${AREA_LABELS[a]}</label>`).join('\n')}
+</fieldset>
 <label for="key">Mnemo-Schlüssel</label>
 <input id="key" name="key" type="password" autocomplete="off" required autofocus>
 ${error ? `<div role="alert">${escape(error)}</div>` : ''}

@@ -10,7 +10,7 @@ import { needsLogin } from '@/lib/api';
 const routes = [
   { hash: '#/', label: 'Erinnerungen', page: MemoriesPage },
   { hash: '#/verbinden', label: 'Verbinden', page: ConnectPage },
-  { hash: '#/vergessen', label: 'Vergessen', page: SettingsPage },
+  { hash: '#/pflege', label: 'Pflege', page: SettingsPage },
 ];
 
 const hash = ref(location.hash);

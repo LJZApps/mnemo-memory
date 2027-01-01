@@ -163,6 +163,23 @@ export class DatabaseService implements OnModuleDestroy {
         vector_model TEXT
       );
 
+      CREATE TABLE IF NOT EXISTS app_areas (
+        space TEXT NOT NULL,
+        app TEXT NOT NULL,
+        areas_json TEXT NOT NULL,
+        PRIMARY KEY (space, app)
+      );
+
+      CREATE TABLE IF NOT EXISTS care_runs (
+        id TEXT PRIMARY KEY,
+        space TEXT NOT NULL,
+        client TEXT,
+        started_at TEXT NOT NULL,
+        finished_at TEXT,
+        batch_json TEXT NOT NULL,
+        changes_json TEXT NOT NULL DEFAULT '[]'
+      );
+
       CREATE TABLE IF NOT EXISTS settings (
         key TEXT PRIMARY KEY,
         value_json TEXT NOT NULL
@@ -173,6 +190,13 @@ export class DatabaseService implements OnModuleDestroy {
     this.addColumn('memories', 'vector_model', 'TEXT');
     this.addColumn('memories', 'client', 'TEXT');
     this.addColumn('memories', 'pinned', 'INTEGER NOT NULL DEFAULT 0');
+    this.addColumn('memories', 'area', 'TEXT');
+    this.addColumn('memories', 'valid_from', 'TEXT');
+    this.addColumn('memories', 'valid_to', 'TEXT');
+    this.addColumn('memories', 'change_reason', 'TEXT');
+    this.addColumn('memories', 'cared_at', 'TEXT');
+    this.addColumn('handoffs', 'area', 'TEXT');
+    this.addColumn('reminders', 'area', 'TEXT');
     this.addColumn('api_keys', 'space', "TEXT NOT NULL DEFAULT 'default'");
 
     const row = this.db.prepare('SELECT value_json FROM settings WHERE key = ?').get('engine') as

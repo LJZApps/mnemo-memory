@@ -1,7 +1,8 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import * as crypto from 'node:crypto';
 import { DatabaseService } from '../db/database.service';
-import type { ApiKeyPublic, Caller } from '../memory/types';
+import { AREAS, DEFAULT_AREAS, isArea, type Area } from '../memory/areas';
+import type { ApiKeyPublic, Caller, ConnectedApp } from '../memory/types';
 
 const ENV_KEY_ID = 'env';
 const DEFAULT_SPACE = 'default';
@@ -85,10 +86,73 @@ export class AuthService {
         const key = this.db.prepare('SELECT name, space FROM api_keys WHERE id = ?').get(keyId) as
           | { name: string; space: string }
           | undefined;
-        return { space: key?.space ?? DEFAULT_SPACE, client: token?.name ?? key?.name ?? null };
+        const space = key?.space ?? DEFAULT_SPACE;
+        // Ein Schlüssel öffnet auch die Verwaltung und hat deshalb immer vollen Zugriff.
+        if (!token) return { space, client: key?.name ?? null, areas: null };
+        const app = token.name ?? 'Unbekannte App';
+        return { space, client: app, areas: this.appAreas(space, app) };
       }
     }
-    return this.isProtected() ? null : { space: DEFAULT_SPACE, client: null };
+    return this.isProtected() ? null : { space: DEFAULT_SPACE, client: null, areas: null };
+  }
+
+  // Freigaben gelten pro App-Name, damit sie ein erneutes Verbinden überstehen.
+
+  private appAreas(space: string, app: string): Area[] | null {
+    const row = this.db.prepare('SELECT areas_json FROM app_areas WHERE space = ? AND app = ?').get(space, app) as
+      | { areas_json: string }
+      | undefined;
+    return row ? JSON.parse(row.areas_json).filter(isArea) : null;
+  }
+
+  /** Vorauswahl beim Verbinden: bekannte Apps behalten ihre Freigabe, neue starten eingeschränkt. */
+  suggestedAreas(app: string): Area[] {
+    const known = this.apps().filter((a) => a.name === app);
+    if (!known.length) return DEFAULT_AREAS;
+    return AREAS.filter((area) => known.every((a) => a.areas === null || a.areas.includes(area)));
+  }
+
+  setAppAreas(space: string, app: string, areas: unknown) {
+    const chosen = AREAS.filter((area) => Array.isArray(areas) && areas.includes(area));
+    if (chosen.length === AREAS.length) {
+      this.db.prepare('DELETE FROM app_areas WHERE space = ? AND app = ?').run(space, app);
+    } else {
+      this.db
+        .prepare(
+          `INSERT INTO app_areas (space, app, areas_json) VALUES (?, ?, ?)
+           ON CONFLICT (space, app) DO UPDATE SET areas_json = excluded.areas_json`,
+        )
+        .run(space, app, JSON.stringify(chosen));
+    }
+    return { name: app, space, areas: this.appAreas(space, app) };
+  }
+
+  spaceOfKey(keyId: string): string {
+    const key = this.db.prepare('SELECT space FROM api_keys WHERE id = ?').get(keyId) as { space: string } | undefined;
+    return key?.space ?? DEFAULT_SPACE;
+  }
+
+  /** Alle Apps mit gültiger Anmeldung. */
+  apps(): ConnectedApp[] {
+    return this.db
+      .prepare(
+        `SELECT DISTINCT c.name, COALESCE(k.space, ?) AS space FROM oauth_tokens t
+         JOIN oauth_clients c ON c.id = t.client_id LEFT JOIN api_keys k ON k.id = t.key_id
+         WHERE t.expires_at > ? ORDER BY c.name`,
+      )
+      .all(DEFAULT_SPACE, Date.now())
+      .map((r: any) => ({ name: r.name, space: r.space, areas: this.appAreas(r.space, r.name) }));
+  }
+
+  disconnectApp(space: string, app: string) {
+    const info = this.db
+      .prepare(
+        `DELETE FROM oauth_tokens WHERE client_id IN (SELECT id FROM oauth_clients WHERE name = ?)
+         AND COALESCE((SELECT space FROM api_keys WHERE id = key_id), ?) = ?`,
+      )
+      .run(app, DEFAULT_SPACE, space);
+    if (!info.changes) throw new NotFoundException(`${app} ist nicht verbunden`);
+    return { disconnected: true };
   }
 
   listKeys(currentId: string | null): { keys: ApiKeyPublic[] } {

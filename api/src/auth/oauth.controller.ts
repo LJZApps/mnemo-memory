@@ -1,5 +1,6 @@
 import { Body, Controller, Get, HttpCode, Post, Query, Req, Res } from '@nestjs/common';
 import { AuthService, type ClientAuthMethod, type OAuthClient } from './auth.service';
+import { isArea } from '../memory/areas';
 import { consentPage, errorPage } from './consent-page';
 import { baseUrl, isLoopback } from './http';
 
@@ -90,17 +91,19 @@ export class OAuthController {
   @Get('oauth/authorize')
   showConsent(@Query() query: any, @Res() reply: any) {
     const request = this.checkRequest(query, reply);
-    if (request) this.html(reply, 200, consentPage(request.client.name, request.redirectUri, query));
+    if (request) this.html(reply, 200, consentPage(request.client.name, request.redirectUri, query, this.auth.suggestedAreas(request.client.name)));
   }
 
   @Post('oauth/authorize')
   consent(@Body() body: any, @Res() reply: any) {
     const request = this.checkRequest(body, reply);
     if (!request) return;
+    const areas = [body.areas ?? []].flat().filter(isArea);
     const keyId = this.auth.verifyKey(str(body.key).trim());
     if (!keyId) {
-      return this.html(reply, 401, consentPage(request.client.name, request.redirectUri, body, 'Dieser Schlüssel ist ungültig.'));
+      return this.html(reply, 401, consentPage(request.client.name, request.redirectUri, body, areas, 'Dieser Schlüssel ist ungültig.'));
     }
+    this.auth.setAppAreas(this.auth.spaceOfKey(keyId), request.client.name, areas);
     const code = this.auth.issueCode({
       clientId: request.client.id,
       keyId,
