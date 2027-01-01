@@ -1,11 +1,12 @@
 import 'reflect-metadata';
 import { NestFactory } from '@nestjs/core';
 import { FastifyAdapter, NestFastifyApplication } from '@nestjs/platform-fastify';
-import fastifyCors from '@fastify/cors';
 import fastifyStatic from '@fastify/static';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
 import { AppModule } from './app.module';
+import { AuthService } from './auth/auth.service';
+import { originAllowed } from './auth/http';
 
 async function bootstrap() {
   const app = await NestFactory.create<NestFastifyApplication>(
@@ -15,9 +16,19 @@ async function bootstrap() {
 
   const fastify = app.getHttpAdapter().getInstance();
 
-  await fastify.register(fastifyCors, {
-    origin: true,
-    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  // Browser-Clients brauchen CORS, aber nur für MCP und OAuth, nie für die Verwaltungs-API.
+  const auth = app.get(AuthService);
+  fastify.addHook('onRequest', async (req: any, reply: any) => {
+    const path = req.url.split('?')[0];
+    if (!req.headers.origin || !/^\/(mcp$|\.well-known\/|oauth\/(register|token)$)/.test(path)) return;
+    if (!originAllowed(req, auth.isProtected())) return;
+    reply.header('Access-Control-Allow-Origin', req.headers.origin).header('Vary', 'Origin');
+    reply.header('Access-Control-Expose-Headers', 'WWW-Authenticate, Mcp-Session-Id');
+    if (req.method === 'OPTIONS') {
+      reply.header('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+      reply.header('Access-Control-Allow-Headers', req.headers['access-control-request-headers'] ?? '*');
+      return reply.code(204).send();
+    }
   });
 
   const webDist = path.resolve(process.cwd(), '../web/dist');
@@ -36,7 +47,7 @@ async function bootstrap() {
 
   const port = Number(process.env.PORT ?? 3100);
   await app.listen(port, '0.0.0.0');
-  console.log(`Mnemo NestJS + Fastify API läuft auf http://localhost:${port}`);
+  console.log(`Mnemo läuft auf http://localhost:${port} (MCP: /mcp)`);
 }
 
 bootstrap();

@@ -9,11 +9,10 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "class-variance-authority": "^0.7.1",
-    "clsx": "^2.1.1",
+    "@fontsource-variable/geist": "^6.0.2",
+    "@fontsource-variable/geist-mono": "^6.0.2",
     "lucide-vue-next": "^0.469.0",
     "reka-ui": "^2.0.0",
-    "tailwind-merge": "^2.6.0",
     "vue": "^3.5.13"
   },
   "devDependencies": {
