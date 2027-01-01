@@ -1,0 +1,124 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue';
+import UiButton from './UiButton.vue';
+import ConfirmButton from './ConfirmButton.vue';
+import { api, type MemoryItem } from '@/lib/api';
+import { errorMessage, formatDate, formatRelative } from '@/lib/utils';
+
+const props = defineProps<{ memory: MemoryItem; open: boolean; showIdentifier: boolean }>();
+const emit = defineEmits<{ toggle: []; changed: [] }>();
+
+const previous = ref<MemoryItem[]>([]);
+const supersededBy = ref<MemoryItem | null>(null);
+const busy = ref(false);
+const error = ref('');
+
+const percent = computed(() => Math.round(props.memory.effectiveStrength * 100));
+
+// Die Schrift verblasst mit der Erinnerung, bleibt aber lesbar.
+const ink = computed(() => ({
+  color: `color-mix(in srgb, var(--fg) ${percent.value}%, var(--muted))`,
+}));
+
+const origin = computed(() => {
+  if (props.memory.source === 'pattern') return `Muster, ${props.memory.patternCount}× beobachtet`;
+  return props.memory.source === 'agent' ? 'Annahme der KI' : 'Vom Nutzer';
+});
+
+watch(
+  () => [props.open, props.memory.updatedAt],
+  async () => {
+    if (!props.open) return;
+    try {
+      const res = await api.memory(props.memory.id);
+      previous.value = res.previous;
+      supersededBy.value = res.supersededBy;
+    } catch (err) {
+      error.value = errorMessage(err);
+    }
+  },
+  { immediate: true },
+);
+
+async function run(action: () => Promise<unknown>) {
+  busy.value = true;
+  error.value = '';
+  try {
+    await action();
+    emit('changed');
+  } catch (err) {
+    error.value = errorMessage(err);
+  } finally {
+    busy.value = false;
+  }
+}
+</script>
+
+<template>
+  <li class="border-b">
+    <button
+      type="button"
+      class="flex w-full items-baseline gap-6 py-4 text-left"
+      :aria-expanded="open"
+      @click="emit('toggle')"
+    >
+      <span class="min-w-0 flex-1">
+        <span class="block wrap-break-word" :class="{ 'line-through': memory.status === 'superseded' }" :style="ink">
+          {{ memory.content }}
+        </span>
+        <span class="mt-0.5 block text-[13px] text-muted">
+          <template v-if="showIdentifier">{{ memory.identifier }} · </template>{{ memory.category }} ·
+          {{ formatRelative(memory.updatedAt) }}
+        </span>
+      </span>
+      <span class="text-[13px] text-muted tabular-nums" :aria-label="`Stärke ${percent} Prozent`">{{ percent }} %</span>
+    </button>
+
+    <div v-if="open" class="pb-6 text-sm">
+      <dl class="grid grid-cols-[auto_1fr] gap-x-6 gap-y-1.5">
+        <dt class="text-muted">Herkunft</dt>
+        <dd>{{ origin }}</dd>
+        <template v-if="memory.rawText !== memory.content">
+          <dt class="text-muted">Original</dt>
+          <dd class="wrap-break-word">{{ memory.rawText }}</dd>
+        </template>
+        <dt class="text-muted">Gespeichert</dt>
+        <dd>{{ formatDate(memory.createdAt) }}</dd>
+        <dt class="text-muted">Abgerufen</dt>
+        <dd>{{ memory.accessCount ? `${memory.accessCount}×, zuletzt ${formatRelative(memory.lastAccessedAt)}` : 'Noch nie' }}</dd>
+        <template v-if="supersededBy">
+          <dt class="text-muted">Ersetzt durch</dt>
+          <dd class="wrap-break-word">{{ supersededBy.content }}</dd>
+        </template>
+        <template v-if="previous.length">
+          <dt class="text-muted">Vorher</dt>
+          <dd>
+            <p v-for="p in previous" :key="p.id" class="wrap-break-word">
+              {{ p.content }} <span class="text-muted">({{ formatDate(p.createdAt) }})</span>
+            </p>
+          </dd>
+        </template>
+      </dl>
+
+      <div class="mt-5 flex flex-wrap gap-2">
+        <UiButton v-if="memory.status !== 'superseded'" :disabled="busy" @click="run(() => api.reinforce(memory.id))">
+          Auffrischen
+        </UiButton>
+        <UiButton
+          v-if="previous.length && memory.status !== 'superseded'"
+          :disabled="busy"
+          @click="run(() => api.deleteMemory(memory.id, true))"
+        >
+          Vorherige wiederherstellen
+        </UiButton>
+        <ConfirmButton
+          label="Löschen"
+          confirm="Endgültig löschen?"
+          :disabled="busy"
+          @confirm="run(() => api.deleteMemory(memory.id))"
+        />
+      </div>
+      <p v-if="error" role="alert" class="mt-3 text-danger">{{ error }}</p>
+    </div>
+  </li>
+</template>

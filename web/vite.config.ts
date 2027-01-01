@@ -11,11 +11,8 @@ export default defineConfig({
     },
   },
   server: {
-    proxy: {
-      '/v1': {
-        target: 'http://localhost:3100',
-        changeOrigin: true,
-      },
-    },
+    proxy: Object.fromEntries(
+      ['/v1', '/mcp', '/oauth', '/.well-known'].map((path) => [path, 'http://localhost:3100']),
+    ),
   },
 });
