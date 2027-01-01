@@ -68,7 +68,7 @@ async function run(action: () => Promise<unknown>) {
           {{ memory.content }}
         </span>
         <span class="mt-0.5 block text-[13px] text-muted">
-          <template v-if="showIdentifier">{{ memory.identifier }} · </template>{{ memory.category }} ·
+          <template v-if="showIdentifier">{{ memory.identifier }} · </template><template v-if="memory.source === 'pattern'">Muster · </template>{{ memory.category }} ·
           {{ formatRelative(memory.updatedAt) }}
         </span>
       </span>
