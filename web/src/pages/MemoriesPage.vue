@@ -4,7 +4,7 @@ import { Search } from 'lucide-vue-next';
 import MemoryRow from '@/components/MemoryRow.vue';
 import OpenRow from '@/components/OpenRow.vue';
 import UiButton from '@/components/UiButton.vue';
-import { api, type Handoff, type MemoryItem, type MemoryStatus, type Reminder } from '@/lib/api';
+import { api, AREAS, type Area, type Handoff, type MemoryItem, type MemoryStatus, type Reminder } from '@/lib/api';
 import { errorMessage } from '@/lib/utils';
 
 const items = ref<MemoryItem[] | null>(null);
@@ -12,6 +12,7 @@ const openItems = ref<Array<Handoff | Reminder>>([]);
 const error = ref('');
 const query = ref('');
 const identifier = ref('');
+const area = ref<Area | 'none' | ''>('');
 type Tab = MemoryStatus | 'open';
 const status = ref<Tab>('current');
 const openId = ref<string | null>(null);
@@ -20,9 +21,10 @@ const tabs: Array<{ value: Tab; label: string; empty: string }> = [
   { value: 'current', label: 'Aktiv', empty: 'Keine aktiven Erinnerungen.' },
   { value: 'open', label: 'Offen', empty: 'Keine Übergaben und keine Notizen, die auf ihr Thema warten.' },
   { value: 'faded', label: 'Verblasst', empty: 'Nichts ist verblasst.' },
-  { value: 'superseded', label: 'Ersetzt', empty: 'Nichts wurde ersetzt.' },
+  { value: 'superseded', label: 'Früher', empty: 'Hier landet, was nicht mehr stimmt.' },
 ];
 
+const hasUnsorted = computed(() => (items.value ?? []).some((m) => m.area === null && m.status !== 'superseded'));
 const identifiers = computed(() => 
   [...new Set([...(items.value ?? []).map((m) => m.identifier), ...openItems.value.map((o) => o.space)])].sort(),
 );
@@ -32,6 +34,7 @@ const matching = computed(() => {
   return (items.value ?? []).filter(
     (m) =>
       (!identifier.value || m.identifier === identifier.value) &&
+      (!area.value || (m.area ?? 'none') === area.value) &&
       (!q || `${m.content} ${m.rawText} ${m.category} ${m.identifier}`.toLowerCase().includes(q)),
   );
 });
@@ -93,11 +96,16 @@ onUnmounted(() => window.removeEventListener('focus', load));
         aria-label="Erinnerungen durchsuchen"
         class="h-12 min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted"
       />
+      <select v-model="area" aria-label="Bereich" class="h-9 max-w-36 bg-bg text-sm text-muted">
+        <option value="">Alle Bereiche</option>
+        <option v-for="a in AREAS" :key="a.id" :value="a.id">{{ a.label }}</option>
+        <option v-if="hasUnsorted" value="none">Nicht einsortiert</option>
+      </select>
       <select
         v-if="identifiers.length > 1"
         v-model="identifier"
         aria-label="Gedächtnis"
-        class="h-9 max-w-40 bg-bg text-sm text-muted"
+        class="h-9 max-w-28 bg-bg text-sm text-muted"
       >
         <option value="">Alle Gedächtnisse</option>
         <option v-for="name in identifiers" :key="name">{{ name }}</option>

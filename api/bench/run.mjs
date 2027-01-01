@@ -18,7 +18,7 @@ const db = new DatabaseService();
 const embeddings = new EmbeddingService();
 const engine = new MemoryEngineService(db, embeddings);
 const continuity = new ContinuityService(db, embeddings, engine);
-const caller = { space: 'bench', client: null };
+const caller = { space: 'bench', client: null, areas: null };
 
 try {
   const names = new Map();
@@ -52,7 +52,7 @@ try {
   let falseAlarms = 0;
   let triggers = 0;
   for (const { cue, hits, misses } of reminders) {
-    const own = { space: cue, client: null };
+    const own = { space: cue, client: null, areas: null };
     await continuity.remindWhen(cue, 'Notiz', own);
     for (const text of hits) fired += (await continuity.due(text, own)).length;
     for (const text of misses) falseAlarms += (await continuity.due(text, own)).length;

@@ -1,8 +1,10 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import * as crypto from 'node:crypto';
 import { DatabaseService } from '../db/database.service';
+import { canSee, type Area } from './areas';
 import { EmbeddingService, fromBlob, similarity, toBlob, VECTOR_MODEL } from './embedding.service';
 import { MemoryEngineService } from './memory-engine.service';
+import { rejectSecrets } from './secrets';
 import type { Caller, Handoff, HandoffInput, MemoryPublic, Reminder } from './types';
 
 /** Gemessen mit `npm run bench`. Lieber einmal zu viel: Die KI prüft selbst, ob es passt. */
@@ -40,17 +42,17 @@ export class ContinuityService {
   async briefing(topic: string | undefined, caller: Caller): Promise<Briefing> {
     const seen = new Set<string>();
     const fresh = (memories: MemoryPublic[]) => memories.filter((m) => !seen.has(m.id) && seen.add(m.id));
-    const sections: Briefing['sections'] = [{ title: 'Always relevant', memories: fresh(this.engine.pinned(caller.space)) }];
+    const sections: Briefing['sections'] = [{ title: 'Always relevant', memories: fresh(this.engine.pinned(caller)) }];
 
     if (topic) sections.push({ title: `About "${topic}"`, memories: fresh(await this.engine.recall({ query: topic }, caller)) });
     for (const { title, query, limit } of SECTIONS) {
-      const candidates = await this.engine.closest(query, caller.space, limit + seen.size);
+      const candidates = await this.engine.closest(query, caller, limit + seen.size);
       sections.push({ title, memories: fresh(candidates.filter((m) => !seen.has(m.id)).slice(0, limit)) });
     }
 
     const since = Date.now() - HANDOFF_FRESH_DAYS * 86_400_000;
     return {
-      handoffs: this.handoffs(caller.space).filter((h) => !h.resumedAt && Date.parse(h.createdAt) > since),
+      handoffs: this.handoffs(caller).filter((h) => !h.resumedAt && Date.parse(h.createdAt) > since),
       reminders: topic ? await this.due(topic, caller) : [],
       sections: sections.filter((s) => s.memories.length),
     };
@@ -58,10 +60,10 @@ export class ContinuityService {
 
   // Übergaben
 
-  handoffs(space?: string): Handoff[] {
+  handoffs(caller?: Caller): Handoff[] {
     return this.db
       .prepare('SELECT * FROM handoffs WHERE ?1 IS NULL OR space = ?1 ORDER BY created_at DESC')
-      .all(space ?? null)
+      .all(caller?.space ?? null)
       .map((r: any) => ({
         id: r.id,
         space: r.space,
@@ -73,21 +75,24 @@ export class ContinuityService {
         createdAt: r.created_at,
         resumedAt: r.resumed_at,
         resumedBy: r.resumed_by,
-      }));
+        area: r.area,
+      }))
+      .filter((h) => !caller || canSee(caller, h));
   }
 
   /** Eine neue Übergabe mit gleichem Titel löst die alte ab. */
   async handoff(input: HandoffInput, caller: Caller): Promise<Handoff> {
+    rejectSecrets(input.title, input.state, input.nextStep, ...(input.decisions ?? []));
     const title = input.title.trim();
     const vector = await this.embeddings.embedMemory(`${title}. ${input.state}`);
     const id = `ho_${crypto.randomBytes(6).toString('hex')}`;
     this.dbService.transaction(() => {
-      const outdated = this.handoffs(caller.space).filter((h) => h.title.toLowerCase() === title.toLowerCase());
+      const outdated = this.handoffs(caller).filter((h) => h.title.toLowerCase() === title.toLowerCase());
       for (const h of outdated) this.db.prepare('DELETE FROM handoffs WHERE id = ?').run(h.id);
       this.db
         .prepare(
-          `INSERT INTO handoffs (id, space, title, state, next_step, decisions_json, client, created_at, vector, vector_model)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO handoffs (id, space, title, state, next_step, decisions_json, client, area, created_at, vector, vector_model)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -97,24 +102,25 @@ export class ContinuityService {
           input.nextStep.trim(),
           JSON.stringify(input.decisions ?? []),
           caller.client,
+          input.area ?? null,
           new Date().toISOString(),
           toBlob(vector),
           VECTOR_MODEL,
         );
     });
-    return this.handoffs(caller.space).find((h) => h.id === id)!;
+    return this.handoffs().find((h) => h.id === id)!;
   }
 
   /** Ohne Thema: die neueste offene Übergabe, sonst die neueste überhaupt. */
   async resume(about: string | undefined, caller: Caller): Promise<{ handoff: Handoff; others: Handoff[] } | null> {
-    const all = this.handoffs(caller.space);
+    const all = this.handoffs(caller);
     let handoff: Handoff | undefined;
     if (about) {
       const wanted = about.trim().toLowerCase();
       handoff = all.find((h) => h.id === wanted || h.title.toLowerCase() === wanted);
       if (!handoff) {
-        const [best] = await this.match('handoffs', about, caller.space, HANDOFF_MATCH_MIN);
-        handoff = all.find((h) => h.id === best);
+        const ids = await this.match('handoffs', about, caller.space, HANDOFF_MATCH_MIN);
+        handoff = ids.flatMap((id) => all.find((h) => h.id === id) ?? [])[0];
       }
     } else {
       handoff = all.find((h) => !h.resumedAt) ?? all[0];
@@ -128,10 +134,10 @@ export class ContinuityService {
 
   // An Themen geknüpfte Notizen
 
-  reminders(space?: string): Reminder[] {
+  reminders(caller?: Caller): Reminder[] {
     return this.db
       .prepare('SELECT * FROM reminders WHERE ?1 IS NULL OR space = ?1 ORDER BY created_at DESC')
-      .all(space ?? null)
+      .all(caller?.space ?? null)
       .map((r: any) => ({
         id: r.id,
         space: r.space,
@@ -139,26 +145,29 @@ export class ContinuityService {
         content: r.content,
         client: r.client,
         createdAt: r.created_at,
-      }));
+        area: r.area,
+      }))
+      .filter((r) => !caller || canSee(caller, r));
   }
 
-  async remindWhen(cue: string, content: string, caller: Caller): Promise<Reminder> {
+  async remindWhen(cue: string, content: string, caller: Caller, area?: Area): Promise<Reminder> {
     if (!cue.trim() || !content.trim()) throw new BadRequestException('Thema und Inhalt dürfen nicht leer sein.');
+    rejectSecrets(cue, content);
     const vector = await this.embeddings.embedMemory(cue.trim());
     const id = `rem_${crypto.randomBytes(6).toString('hex')}`;
     this.db
       .prepare(
-        'INSERT INTO reminders (id, space, cue, content, client, created_at, vector, vector_model) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO reminders (id, space, cue, content, client, area, created_at, vector, vector_model) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
       )
-      .run(id, caller.space, cue.trim(), content.trim(), caller.client, new Date().toISOString(), toBlob(vector), VECTOR_MODEL);
-    return this.reminders(caller.space).find((r) => r.id === id)!;
+      .run(id, caller.space, cue.trim(), content.trim(), caller.client, area ?? null, new Date().toISOString(), toBlob(vector), VECTOR_MODEL);
+    return this.reminders().find((r) => r.id === id)!;
   }
 
   /** Notizen, deren Thema gerade gefallen ist. Sie bleiben, bis die KI sie mit "forget" erledigt. */
   async due(text: string, caller: Caller): Promise<Reminder[]> {
     const ids = await this.match('reminders', text, caller.space, CUE_MIN);
-    const all = this.reminders(caller.space);
-    return ids.slice(0, 3).map((id) => all.find((r) => r.id === id)!);
+    const all = this.reminders(caller);
+    return ids.flatMap((id) => all.find((r) => r.id === id) ?? []).slice(0, 3);
   }
 
   private async match(table: 'handoffs' | 'reminders', text: string, space: string, min: number): Promise<string[]> {
@@ -187,11 +196,12 @@ export class ContinuityService {
       .map((r) => r.id);
   }
 
-  /** Entfernt eine Übergabe oder Notiz. Ohne Angabe eines Gedächtnisses gilt es für alle. */
-  remove(id: string, space?: string) {
-    const table = id.startsWith('ho_') ? 'handoffs' : 'reminders';
-    const info = this.db.prepare(`DELETE FROM ${table} WHERE id = ?1 AND (?2 IS NULL OR space = ?2)`).run(id, space ?? null);
-    if (!info.changes) throw new NotFoundException(`${id} nicht gefunden`);
+  /** Entfernt eine Übergabe oder Notiz. Ohne Anrufer (Oberfläche) gilt es für alle. */
+  remove(id: string, caller?: Caller) {
+    const isHandoff = id.startsWith('ho_');
+    const known = isHandoff ? this.handoffs(caller) : this.reminders(caller);
+    if (!known.some((entry) => entry.id === id)) throw new NotFoundException(`${id} nicht gefunden`);
+    this.db.prepare(`DELETE FROM ${isHandoff ? 'handoffs' : 'reminders'} WHERE id = ?`).run(id);
     return { deleted: true, id };
   }
 }

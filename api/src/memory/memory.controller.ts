@@ -1,6 +1,8 @@
 import { BadRequestException, Body, Controller, Delete, Get, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { AccessGuard } from '../auth/access.guard';
 import { AuthService } from '../auth/auth.service';
+import { isArea } from './areas';
+import { CareService } from './care.service';
 import { ContinuityService } from './continuity.service';
 import { MemoryEngineService } from './memory-engine.service';
 import type { EngineSettings } from './types';
@@ -11,6 +13,7 @@ export class MemoryController {
   constructor(
     private readonly engine: MemoryEngineService,
     private readonly continuity: ContinuityService,
+    private readonly care: CareService,
     private readonly auth: AuthService,
   ) {}
 
@@ -37,6 +40,42 @@ export class MemoryController {
   @Post('memories/:id/pin')
   pin(@Param('id') id: string, @Body() body: { pinned?: boolean }) {
     return this.engine.setPinned(id, body?.pinned === true);
+  }
+
+  @Post('memories/:id/area')
+  setArea(@Param('id') id: string, @Body() body: { area?: unknown }) {
+    if (!isArea(body?.area)) throw new BadRequestException('Unbekannter Bereich.');
+    return this.engine.setArea(id, body.area);
+  }
+
+  @Post('memories/:id/reactivate')
+  reactivate(@Param('id') id: string) {
+    return this.engine.reactivate(id);
+  }
+
+  @Get('care')
+  careRuns() {
+    return { runs: this.care.runs() };
+  }
+
+  @Post('care/:id/undo')
+  undoCare(@Param('id') id: string, @Body() body: { index?: number }) {
+    return this.care.undo(id, Number(body?.index));
+  }
+
+  @Get('apps')
+  apps() {
+    return { apps: this.auth.apps() };
+  }
+
+  @Post('apps')
+  setApp(@Body() body: { name?: string; space?: string; areas?: unknown }) {
+    return this.auth.setAppAreas(String(body?.space), String(body?.name), body?.areas);
+  }
+
+  @Post('apps/disconnect')
+  disconnectApp(@Body() body: { name?: string; space?: string }) {
+    return this.auth.disconnectApp(String(body?.space), String(body?.name));
   }
 
   @Get('open')

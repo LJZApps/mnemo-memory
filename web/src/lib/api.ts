@@ -3,6 +3,42 @@ import { ref } from 'vue';
 export type MemorySource = 'user' | 'agent' | 'pattern';
 export type MemoryStatus = 'current' | 'superseded' | 'faded';
 
+export type Area = 'general' | 'projects' | 'work' | 'family' | 'finance' | 'health';
+
+export const AREAS: Array<{ id: Area; label: string }> = [
+  { id: 'general', label: 'Allgemein' },
+  { id: 'projects', label: 'Projekte' },
+  { id: 'work', label: 'Arbeit' },
+  { id: 'family', label: 'Familie und Freunde' },
+  { id: 'finance', label: 'Finanzen' },
+  { id: 'health', label: 'Gesundheit' },
+];
+
+export const areaLabel = (area: Area | null) => AREAS.find((a) => a.id === area)?.label ?? 'Nicht einsortiert';
+
+export interface ConnectedApp {
+  name: string;
+  space: string;
+  /** Null heißt: alles. */
+  areas: Area[] | null;
+}
+
+export interface CareChange {
+  action: 'sort' | 'merge' | 'retire' | 'insight';
+  reason: string;
+  before: Array<{ id: string; content: string; area: Area | null }>;
+  after: string | null;
+  area: Area | null;
+  undone: boolean;
+}
+
+export interface CareRun {
+  id: string;
+  client: string | null;
+  finishedAt: string;
+  changes: CareChange[];
+}
+
 export interface MemoryItem {
   id: string;
   identifier: string;
@@ -18,6 +54,10 @@ export interface MemoryItem {
   patternCount: number;
   client: string | null;
   pinned: boolean;
+  area: Area | null;
+  validFrom: string;
+  validTo: string | null;
+  changeReason: string | null;
   createdAt: string;
   updatedAt: string;
   lastAccessedAt: string;
@@ -103,6 +143,13 @@ export const api = {
   memory: (id: string) => req<{ previous: MemoryItem[]; supersededBy: MemoryItem | null }>(`/memories/${id}`),
   reinforce: (id: string) => req(`/memories/${id}/reinforce`, 'POST'),
   pin: (id: string, pinned: boolean) => req(`/memories/${id}/pin`, 'POST', { pinned }),
+  setArea: (id: string, area: Area) => req(`/memories/${id}/area`, 'POST', { area }),
+  reactivate: (id: string) => req(`/memories/${id}/reactivate`, 'POST'),
+  careRuns: () => req<{ runs: CareRun[] }>('/care'),
+  undoCare: (id: string, index: number) => req(`/care/${id}/undo`, 'POST', { index }),
+  apps: () => req<{ apps: ConnectedApp[] }>('/apps'),
+  setAppAreas: ({ name, space }: ConnectedApp, areas: Area[]) => req('/apps', 'POST', { name, space, areas }),
+  disconnectApp: ({ name, space }: ConnectedApp) => req('/apps/disconnect', 'POST', { name, space }),
   open: () => req<{ handoffs: Handoff[]; reminders: Reminder[] }>('/open'),
   deleteOpen: (id: string) => req(`/open/${id}`, 'DELETE'),
   deleteMemory: (id: string, restorePrevious = false) =>

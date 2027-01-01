@@ -1,7 +1,9 @@
 import { BadRequestException, Injectable, NotFoundException, OnModuleInit } from '@nestjs/common';
 import * as crypto from 'node:crypto';
 import { DatabaseService } from '../db/database.service';
+import { canSee, type Area } from './areas';
 import { EmbeddingService, fromBlob, similarity, toBlob, VECTOR_MODEL } from './embedding.service';
+import { rejectSecrets } from './secrets';
 import type {
   ActivityEntry,
   Caller,
@@ -50,15 +52,14 @@ export class MemoryEngineService implements OnModuleInit {
       .run(toBlob(vector), VECTOR_MODEL, id);
   }
 
-  /** Alle nicht ersetzten Erinnerungen mit ihrer Ähnlichkeit zum Vektor. */
-  private compare(space: string, vector: Float32Array) {
+  /** Alle sichtbaren Erinnerungen mit ihrer Ähnlichkeit zum Vektor. */
+  private compare(caller: Caller, vector: Float32Array, withPast = false) {
     return this.db
-      .prepare("SELECT * FROM memories WHERE identifier = ? AND status != 'superseded' AND vector_model = ?")
-      .all(space, VECTOR_MODEL)
-      .map((row: any) => ({
-        record: this.rowToRecord(row),
-        score: similarity(vector, fromBlob(row.vector)),
-      }));
+      .prepare(`SELECT * FROM memories WHERE identifier = ? AND vector_model = ? ${withPast ? '' : "AND status != 'superseded'"}`)
+      .all(caller.space, VECTOR_MODEL)
+      .map((row: any) => ({ record: this.rowToRecord(row), vector: row.vector as Uint8Array }))
+      .filter((m) => canSee(caller, m.record))
+      .map((m) => ({ record: m.record, score: similarity(vector, fromBlob(m.vector)) }));
   }
 
   private get db() {
@@ -84,6 +85,11 @@ export class MemoryEngineService implements OnModuleInit {
       sourceIds: JSON.parse(row.source_ids_json || '[]'),
       client: row.client,
       pinned: Boolean(row.pinned),
+      area: row.area,
+      validFrom: row.valid_from ?? row.created_at,
+      // Ältere Versionen haben das Ende nur über updated_at festgehalten.
+      validTo: row.status === 'superseded' ? (row.valid_to ?? row.updated_at) : null,
+      changeReason: row.change_reason,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
       lastAccessedAt: row.last_accessed_at,
@@ -171,6 +177,7 @@ export class MemoryEngineService implements OnModuleInit {
     const { space } = caller;
     const content = input.content.trim();
     if (!content) throw new BadRequestException('content darf nicht leer sein.');
+    rejectSecrets(content, input.reason);
     const category = input.category?.trim() || 'Wissen';
     const topicKey = input.topic?.trim() || null;
     const vector = await this.embeddings.embedMemory(content);
@@ -178,8 +185,9 @@ export class MemoryEngineService implements OnModuleInit {
     return this.dbService.transaction(() => {
       const settings = this.getSettings();
       const now = new Date().toISOString();
-      const replaced = input.replaces ? this.replaceable(input.replaces, source, space) : null;
-      const related = this.compare(space, vector)
+      const validFrom = input.since ? new Date(input.since).toISOString() : now;
+      const replaced = input.replaces ? this.replaceable(input.replaces, source, caller) : null;
+      const related = this.compare(caller, vector)
         .filter((m) => m.record.id !== replaced?.id && m.score >= RELATED_MIN)
         .sort((a, b) => b.score - a.score);
 
@@ -189,9 +197,9 @@ export class MemoryEngineService implements OnModuleInit {
         this.db
           .prepare(
             `UPDATE memories SET strength = 1.0, status = 'current', pattern_count = pattern_count + 1,
-             pinned = MAX(pinned, ?), last_accessed_at = ?, updated_at = ? WHERE id = ?`,
+             pinned = MAX(pinned, ?), area = COALESCE(area, ?), last_accessed_at = ?, updated_at = ? WHERE id = ?`,
           )
-          .run(input.always ? 1 : 0, now, now, known.id);
+          .run(input.always ? 1 : 0, input.area ?? null, now, now, known.id);
         this.logActivity(space, 'reinforced', `Erneut gehört: „${content}“`, known.id, { client: caller.client });
         return {
           memory: this.toPublic(this.getRecordOrNull(known.id)!, settings),
@@ -217,6 +225,8 @@ export class MemoryEngineService implements OnModuleInit {
         vector,
         now,
         client: caller.client,
+        area: input.area ?? replaced?.area ?? null,
+        validFrom,
         pinned: input.always ?? replaced?.pinned ?? false,
         replacesId: replaced?.id,
         patternCount: heard,
@@ -224,9 +234,7 @@ export class MemoryEngineService implements OnModuleInit {
       });
 
       if (replaced) {
-        this.db
-          .prepare("UPDATE memories SET status = 'superseded', superseded_by_id = ?, updated_at = ? WHERE id = ?")
-          .run(id, now, replaced.id);
+        this.retire(replaced.id, id, input.reason ?? null, now, validFrom);
         this.logActivity(space, 'superseded', `Ersetzt: „${replaced.content}“ → „${content}“`, id, {
           previousId: replaced.id,
           client: caller.client,
@@ -246,9 +254,9 @@ export class MemoryEngineService implements OnModuleInit {
     });
   }
 
-  private replaceable(id: string, source: RememberInput['source'], space: string): MemoryRecord {
+  private replaceable(id: string, source: RememberInput['source'], caller: Caller): MemoryRecord {
     const target = this.getRecordOrNull(id);
-    if (!target || target.identifier !== space) throw new NotFoundException(`Erinnerung ${id} nicht gefunden`);
+    if (!target || target.identifier !== caller.space || !canSee(caller, target)) throw new NotFoundException(`Erinnerung ${id} nicht gefunden`);
     if (target.status === 'superseded') {
       throw new BadRequestException(`${id} wurde bereits durch ${target.supersededById} ersetzt.`);
     }
@@ -257,6 +265,59 @@ export class MemoryEngineService implements OnModuleInit {
       throw new BadRequestException('Eine Agent-Annahme kann keine Nutzer-Aussage ersetzen.');
     }
     return target;
+  }
+
+  // Bausteine für den Schlafmodus
+
+  find(id: string): MemoryPublic | null {
+    const record = this.getRecordOrNull(id);
+    return record ? this.toPublic(record) : null;
+  }
+
+  vectorFor(content: string) {
+    return this.embeddings.embedMemory(content.trim());
+  }
+
+  /** Legt eine Erinnerung ab. Sie bleibt für Verlauf und Zeitreise erhalten. */
+  retire(id: string, successor: string | null, reason: string | null, now: string, validTo = now) {
+    this.db
+      .prepare(
+        "UPDATE memories SET status = 'superseded', superseded_by_id = ?, change_reason = ?, valid_to = ?, updated_at = ? WHERE id = ?",
+      )
+      .run(successor, reason, validTo, now, id);
+  }
+
+  reactivate(id: string) {
+    const info = this.db
+      .prepare(
+        `UPDATE memories SET status = 'current', superseded_by_id = NULL, change_reason = NULL, valid_to = NULL, updated_at = ?
+         WHERE id = ? AND status = 'superseded'`,
+      )
+      .run(new Date().toISOString(), id);
+    if (!info.changes) throw new NotFoundException(`Erinnerung ${id} nicht gefunden`);
+    return { memory: this.find(id) };
+  }
+
+  setArea(id: string, area: Area | null) {
+    const info = this.db.prepare('UPDATE memories SET area = ? WHERE id = ?').run(area, id);
+    if (!info.changes) throw new NotFoundException(`Erinnerung ${id} nicht gefunden`);
+    return { memory: this.find(id) };
+  }
+
+  remove(id: string) {
+    this.db.prepare('DELETE FROM memories WHERE id = ?').run(id);
+  }
+
+  insertDerived(
+    m: Pick<MemoryRecord, 'content' | 'area' | 'category' | 'source' | 'pinned' | 'patternCount' | 'validFrom' | 'sourceIds'>,
+    vector: Float32Array,
+    caller: Caller,
+    now: string,
+  ): string {
+    const id = `mem_${crypto.randomBytes(6).toString('hex')}`;
+    this.insertMemory({ ...m, id, space: caller.space, client: caller.client, topicKey: null, vector, now });
+    this.db.prepare('UPDATE memories SET cared_at = ? WHERE id = ?').run(now, id);
+    return id;
   }
 
   private insertMemory(m: {
@@ -270,6 +331,8 @@ export class MemoryEngineService implements OnModuleInit {
     now: string;
     client: string | null;
     pinned: boolean;
+    area: Area | null;
+    validFrom: string;
     replacesId?: string;
     patternCount?: number;
     sourceIds?: string[];
@@ -279,8 +342,8 @@ export class MemoryEngineService implements OnModuleInit {
         `INSERT INTO memories (
           id, identifier, content, raw_text, source, status, category, topic_key,
           confidence, strength, access_count, replaces_id, superseded_by_id,
-          pattern_count, source_ids_json, client, pinned, created_at, updated_at, last_accessed_at
-        ) VALUES (?, ?, ?, ?, ?, 'current', ?, ?, ?, 1.0, 0, ?, NULL, ?, ?, ?, ?, ?, ?, ?)`,
+          pattern_count, source_ids_json, client, pinned, area, valid_from, created_at, updated_at, last_accessed_at
+        ) VALUES (?, ?, ?, ?, ?, 'current', ?, ?, ?, 1.0, 0, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         m.id,
@@ -296,6 +359,8 @@ export class MemoryEngineService implements OnModuleInit {
         JSON.stringify(m.sourceIds ?? []),
         m.client,
         m.pinned ? 1 : 0,
+        m.area,
+        m.validFrom,
         m.now,
         m.now,
         m.now,
@@ -313,7 +378,7 @@ export class MemoryEngineService implements OnModuleInit {
     const queryWords = words(query);
 
     const results: ScoredMemory[] = [];
-    for (const { record, score } of this.compare(caller.space, vector)) {
+    for (const { record, score } of this.compare(caller, vector)) {
       const memory = this.toPublic(record, settings);
       if (memory.status === 'faded') continue;
       // Gleiche Wörter zählen zusätzlich, damit auch Namen und Kürzel sicher gefunden werden.
@@ -346,12 +411,46 @@ export class MemoryEngineService implements OnModuleInit {
     return results;
   }
 
-  pinned(space: string): MemoryPublic[] {
+  /**
+   * Was galt wann? Mit Datum: der Stand an diesem Tag. Ohne Datum: der Verlauf, ältestes zuerst.
+   * Frischt nichts auf.
+   */
+  async history(query: string, at: Date | null, caller: Caller): Promise<MemoryPublic[]> {
+    await this.fillMissingVectors();
+    const settings = this.getSettings();
+    const all = this.compare(caller, await this.embeddings.embedQuery(query), true);
+    const when = at?.toISOString();
+    const valid = (m: MemoryRecord) => !when || (m.validFrom <= when && (!m.validTo || m.validTo > when));
+    const hits = all
+      .filter((m) => m.score >= RECALL_MIN && valid(m.record))
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 8)
+      .map((m) => m.record);
+
+    const found = new Map(hits.map((m) => [m.id, m]));
+    if (!when) {
+      // Auch Vorgänger und Nachfolger zeigen, die selbst anders formuliert sind.
+      const byId = new Map(all.map((m) => [m.record.id, m.record]));
+      for (const m of found.values()) {
+        const next = m.supersededById ? byId.get(m.supersededById) : undefined;
+        for (const other of [next, ...[...byId.values()].filter((o) => o.supersededById === m.id)]) {
+          if (other && found.size < 25) found.set(other.id, other);
+        }
+      }
+    }
+    return [...found.values()]
+      .sort((a, b) => a.validFrom.localeCompare(b.validFrom) || (a.validTo ?? '9').localeCompare(b.validTo ?? '9'))
+      .map((m) => this.toPublic(m, settings));
+  }
+
+  pinned(caller: Caller): MemoryPublic[] {
     const settings = this.getSettings();
     return this.db
       .prepare("SELECT * FROM memories WHERE identifier = ? AND pinned = 1 AND status != 'superseded' ORDER BY created_at")
-      .all(space)
-      .map((row) => this.toPublic(this.rowToRecord(row), settings));
+      .all(caller.space)
+      .map((row) => this.rowToRecord(row))
+      .filter((m) => canSee(caller, m))
+      .map((m) => this.toPublic(m, settings));
   }
 
   setPinned(id: string, pinned: boolean) {
@@ -361,10 +460,10 @@ export class MemoryEngineService implements OnModuleInit {
   }
 
   /** Die ähnlichsten aktiven Erinnerungen, ohne sie aufzufrischen. */
-  async closest(query: string, space: string, limit: number): Promise<MemoryPublic[]> {
+  async closest(query: string, caller: Caller, limit: number): Promise<MemoryPublic[]> {
     await this.fillMissingVectors();
     const settings = this.getSettings();
-    return this.compare(space, await this.embeddings.embedQuery(query))
+    return this.compare(caller, await this.embeddings.embedQuery(query))
       .map(({ record, score }) => ({ memory: this.toPublic(record, settings), score }))
       .filter((m) => m.memory.status === 'current' && m.score >= CLOSEST_MIN)
       .sort((a, b) => b.score - a.score)
@@ -377,7 +476,7 @@ export class MemoryEngineService implements OnModuleInit {
     status?: string;
     source?: string;
     q?: string;
-  }) {
+  }, caller?: Caller) {
     const settings = this.getSettings();
     const params: any[] = [];
     const where: string[] = [];
@@ -393,7 +492,10 @@ export class MemoryEngineService implements OnModuleInit {
 
     const sql = `SELECT * FROM memories ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY updated_at DESC`;
     const rows = this.db.prepare(sql).all(...params);
-    let items = rows.map((r) => this.toPublic(this.rowToRecord(r), settings));
+    let items = rows
+      .map((r) => this.rowToRecord(r))
+      .filter((m) => !caller || canSee(caller, m))
+      .map((m) => this.toPublic(m, settings));
 
     if (filters.status && filters.status !== 'all') {
       items = items.filter((m) => m.status === filters.status);
@@ -426,14 +528,15 @@ export class MemoryEngineService implements OnModuleInit {
     if (!rec) throw new NotFoundException(`Erinnerung ${id} nicht gefunden`);
 
     const previous: MemoryPublic[] = [];
-    let curPrevId = rec.replacesId;
     const seen = new Set<string>([rec.id]);
-    while (curPrevId && !seen.has(curPrevId)) {
-      seen.add(curPrevId);
-      const p = this.getRecordOrNull(curPrevId);
-      if (!p) break;
-      previous.push(this.toPublic(p, settings));
-      curPrevId = p.replacesId;
+    const queue = [rec.id];
+    while (queue.length) {
+      for (const p of this.predecessors(queue.shift()!)) {
+        if (seen.has(p.id)) continue;
+        seen.add(p.id);
+        previous.push(this.toPublic(p, settings));
+        queue.push(p.id);
+      }
     }
 
     const supersededBy = rec.supersededById ? this.getRecordOrNull(rec.supersededById) : null;
@@ -443,6 +546,13 @@ export class MemoryEngineService implements OnModuleInit {
       previous,
       supersededBy: supersededBy ? this.toPublic(supersededBy, settings) : null,
     };
+  }
+
+  private predecessors(id: string): MemoryRecord[] {
+    return this.db
+      .prepare('SELECT * FROM memories WHERE superseded_by_id = ? ORDER BY created_at DESC')
+      .all(id)
+      .map((r) => this.rowToRecord(r));
   }
 
   reinforceMemory(id: string) {
@@ -465,38 +575,21 @@ export class MemoryEngineService implements OnModuleInit {
     return { memory: this.toPublic(updated) };
   }
 
-  deleteMemory(id: string, restorePrevious = false, identifier?: string) {
+  deleteMemory(id: string, restorePrevious = false, caller?: Caller) {
     const rec = this.getRecordOrNull(id);
-    if (!rec || (identifier && rec.identifier !== identifier)) throw new NotFoundException(`Erinnerung ${id} nicht gefunden`);
-
-    let restored: MemoryPublic | null = null;
-    if (restorePrevious && rec.replacesId) {
-      const prev = this.getRecordOrNull(rec.replacesId);
-      if (prev) {
-        const now = new Date().toISOString();
-        this.db
-          .prepare('UPDATE memories SET status = ?, superseded_by_id = NULL, updated_at = ? WHERE id = ?')
-          .run('current', now, prev.id);
-        restored = this.toPublic(this.getRecordOrNull(prev.id)!);
-        this.logActivity(
-          rec.identifier,
-          'restored',
-          `Wiederhergestellt: „${prev.content}“ (Ersatz gelöscht)`,
-          prev.id,
-        );
+    if (!rec || (caller && (rec.identifier !== caller.space || !canSee(caller, rec)))) {
+      throw new NotFoundException(`Erinnerung ${id} nicht gefunden`);
+    }
+    return this.dbService.transaction(() => {
+      const previous = restorePrevious ? this.predecessors(id) : [];
+      for (const p of previous) {
+        this.reactivate(p.id);
+        this.logActivity(rec.identifier, 'restored', `Wiederhergestellt: „${p.content}“`, p.id);
       }
-    }
-
-    this.db.prepare('DELETE FROM memories WHERE id = ?').run(id);
-    if (!restored) {
-      this.logActivity(rec.identifier, 'deleted', `Gelöscht: „${rec.content}“`, null);
-    }
-
-    return {
-      deleted: true,
-      id,
-      restoredPrevious: restored,
-    };
+      this.remove(id);
+      if (!previous.length) this.logActivity(rec.identifier, 'deleted', `Gelöscht: „${rec.content}“`, null);
+      return { deleted: true, id, restored: previous.length };
+    });
   }
 
   listUsers() {

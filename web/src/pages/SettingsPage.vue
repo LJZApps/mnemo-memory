@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue';
+import CareLog from '@/components/CareLog.vue';
 import { api, type Settings } from '@/lib/api';
 import { errorMessage } from '@/lib/utils';
 
@@ -65,10 +66,13 @@ async function save(key: NumericKey) {
 </script>
 
 <template>
-  <h1 class="text-xl font-semibold tracking-tight">Vergessen</h1>
-  <p class="mt-1 text-muted">Ungenutztes verblasst, Abgerufenes bleibt. Änderungen gelten sofort.</p>
+  <h1 class="mb-8 text-xl font-semibold tracking-tight">Pflege</h1>
+  <CareLog />
 
-  <div v-if="settings" class="mt-10 space-y-10">
+  <h2 class="mt-12 border-t pt-8 font-medium">Vergessen</h2>
+  <p class="text-sm text-muted">Ungenutztes verblasst, Abgerufenes bleibt. Änderungen gelten sofort.</p>
+
+  <div v-if="settings" class="mt-8 space-y-10">
     <div v-for="f in fields" :key="f.key">
       <div class="flex items-baseline justify-between gap-4">
         <label :for="f.key" class="font-medium">{{ f.label }}</label>

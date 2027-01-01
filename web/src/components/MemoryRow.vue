@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue';
 import UiButton from './UiButton.vue';
 import ConfirmButton from './ConfirmButton.vue';
-import { api, type MemoryItem } from '@/lib/api';
+import { api, AREAS, areaLabel, type Area, type MemoryItem } from '@/lib/api';
 import { errorMessage, formatDate, formatRelative } from '@/lib/utils';
 
 const props = defineProps<{ memory: MemoryItem; open: boolean; showIdentifier: boolean }>();
@@ -68,7 +68,7 @@ async function run(action: () => Promise<unknown>) {
           {{ memory.content }}
         </span>
         <span class="mt-0.5 block text-[13px] text-muted">
-          <template v-if="showIdentifier">{{ memory.identifier }} · </template><template v-if="memory.pinned">Immer dabei · </template><template v-if="memory.source === 'pattern'">Muster · </template>{{ memory.category }} ·
+          <template v-if="showIdentifier">{{ memory.identifier }} · </template><template v-if="memory.pinned">Immer dabei · </template><template v-if="memory.source === 'pattern'">Muster · </template>{{ areaLabel(memory.area) }} ·
           {{ formatRelative(memory.updatedAt) }}
         </span>
       </span>
@@ -77,6 +77,21 @@ async function run(action: () => Promise<unknown>) {
 
     <div v-if="open" class="pb-6 text-sm">
       <dl class="grid grid-cols-[auto_1fr] gap-x-6 gap-y-1.5">
+        <dt class="text-muted"><label :for="`area-${memory.id}`">Bereich</label></dt>
+        <dd>
+          <select
+            :id="`area-${memory.id}`"
+            :value="memory.area ?? ''"
+            :disabled="busy"
+            class="-ml-1 bg-bg"
+            @change="(e) => run(() => api.setArea(memory.id, (e.target as HTMLSelectElement).value as Area))"
+          >
+            <option v-if="!memory.area" value="" disabled>Nicht einsortiert</option>
+            <option v-for="a in AREAS" :key="a.id" :value="a.id">{{ a.label }}</option>
+          </select>
+        </dd>
+        <dt class="text-muted">Thema</dt>
+        <dd>{{ memory.category }}</dd>
         <dt class="text-muted">Herkunft</dt>
         <dd>{{ origin }}</dd>
         <template v-if="memory.client">
@@ -91,6 +106,12 @@ async function run(action: () => Promise<unknown>) {
         <dd>{{ formatDate(memory.createdAt) }}</dd>
         <dt class="text-muted">Abgerufen</dt>
         <dd>{{ memory.accessCount ? `${memory.accessCount}×, zuletzt ${formatRelative(memory.lastAccessedAt)}` : 'Noch nie' }}</dd>
+        <template v-if="memory.validTo">
+          <dt class="text-muted">Galt bis</dt>
+          <dd class="wrap-break-word">
+            {{ formatDate(memory.validTo) }}<template v-if="memory.changeReason">. {{ memory.changeReason }}</template>
+          </dd>
+        </template>
         <template v-if="supersededBy">
           <dt class="text-muted">Ersetzt durch</dt>
           <dd class="wrap-break-word">{{ supersededBy.content }}</dd>
@@ -99,7 +120,7 @@ async function run(action: () => Promise<unknown>) {
           <dt class="text-muted">Vorher</dt>
           <dd>
             <p v-for="p in previous" :key="p.id" class="wrap-break-word">
-              {{ p.content }} <span class="text-muted">({{ formatDate(p.createdAt) }})</span>
+              {{ p.content }} <span class="text-muted">(bis {{ formatDate(p.validTo ?? p.updatedAt) }}<template v-if="p.changeReason">, {{ p.changeReason }}</template>)</span>
             </p>
           </dd>
         </template>
@@ -122,6 +143,13 @@ async function run(action: () => Promise<unknown>) {
           @click="run(() => api.deleteMemory(memory.id, true))"
         >
           Vorherige wiederherstellen
+        </UiButton>
+        <UiButton
+          v-if="memory.status === 'superseded' && !supersededBy"
+          :disabled="busy"
+          @click="run(() => api.reactivate(memory.id))"
+        >
+          Wieder aktivieren
         </UiButton>
         <ConfirmButton
           label="Löschen"
