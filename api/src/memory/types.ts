@@ -17,18 +17,20 @@ export interface MemoryRecord {
   supersededById: string | null;
   patternCount: number;
   sourceIds: string[];
-  embedding: number[] | null;
+  /** App, die diese Erinnerung gespeichert hat. */
+  client: string | null;
   createdAt: string;
   updatedAt: string;
   lastAccessedAt: string;
 }
 
-export interface MemoryPublic extends Omit<MemoryRecord, 'embedding'> {
+export interface MemoryPublic extends MemoryRecord {
   effectiveStrength: number;
   ageDays: number;
 }
 
 export interface ScoredMemory extends MemoryPublic {
+  relevance: number;
   score: number;
 }
 
@@ -49,6 +51,7 @@ export interface ApiKeyPublic {
   createdAt: string;
   lastUsedAt: string | null;
   current: boolean;
+  space: string;
 }
 
 export interface EngineSettings {
@@ -58,8 +61,13 @@ export interface EngineSettings {
   enforceApiKeys: boolean;
 }
 
+/** Wer ruft an, und mit wessen Gedächtnis? Beides legt der Schlüssel fest, nie die KI. */
+export interface Caller {
+  space: string;
+  client: string | null;
+}
+
 export interface RememberInput {
-  identifier: string;
   content: string;
   source: 'user' | 'agent';
   category?: string;
@@ -68,7 +76,6 @@ export interface RememberInput {
 }
 
 export interface RecallInput {
-  identifier: string;
   query: string;
   limit?: number;
 }

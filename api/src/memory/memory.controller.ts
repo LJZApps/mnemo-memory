@@ -77,8 +77,8 @@ export class MemoryController {
   }
 
   @Post('keys')
-  createKey(@Body() body: { name?: string }) {
-    return this.auth.createKey(body?.name);
+  createKey(@Body() body: { name?: string; space?: string }) {
+    return this.auth.createKey(body?.name, body?.space);
   }
 
   @Delete('keys/:id')

@@ -79,10 +79,10 @@ onUnmounted(() => window.removeEventListener('focus', load));
       <select
         v-if="identifiers.length > 1"
         v-model="identifier"
-        aria-label="Nutzer"
+        aria-label="Gedächtnis"
         class="h-9 max-w-40 bg-bg text-sm text-muted"
       >
-        <option value="">Alle Nutzer</option>
+        <option value="">Alle Gedächtnisse</option>
         <option v-for="name in identifiers" :key="name">{{ name }}</option>
       </select>
     </div>

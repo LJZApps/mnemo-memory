@@ -23,7 +23,8 @@ export class McpController {
     if (!originAllowed(req, isProtected)) {
       return reply.code(403).send(rpcError(-32000, 'Origin not allowed.'));
     }
-    if (isProtected && !this.auth.verifyMcpCredential(this.auth.credential(req.headers))) {
+    const caller = this.auth.identify(req.headers);
+    if (!caller) {
       const metadata = `${baseUrl(req)}/.well-known/oauth-protected-resource/mcp`;
       return reply
         .code(401)
@@ -41,7 +42,7 @@ export class McpController {
     if (at === -1) raw.push('Accept', ACCEPT);
     else raw[at + 1] = ACCEPT;
 
-    const server = createMcpServer(this.engine);
+    const server = createMcpServer(this.engine, caller);
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     for (const [name, value] of Object.entries(reply.getHeaders())) reply.raw.setHeader(name, value as string);
     reply.hijack();

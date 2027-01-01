@@ -16,6 +16,7 @@ export interface MemoryItem {
   accessCount: number;
   replacesId: string | null;
   patternCount: number;
+  client: string | null;
   createdAt: string;
   updatedAt: string;
   lastAccessedAt: string;
@@ -36,6 +37,7 @@ export interface ApiKey {
   createdAt: string;
   lastUsedAt: string | null;
   current: boolean;
+  space: string;
 }
 
 const STORAGE_KEY = 'mnemo_key';
@@ -82,6 +84,6 @@ export const api = {
   settings: () => req<Settings>('/settings'),
   updateSettings: (patch: Partial<Settings>) => req<Settings>('/settings', 'POST', patch),
   keys: () => req<{ keys: ApiKey[] }>('/keys'),
-  createKey: (name: string) => req<{ id: string; secret: string }>('/keys', 'POST', { name }),
+  createKey: (name: string, space = '') => req<{ id: string; secret: string }>('/keys', 'POST', { name, space }),
   deleteKey: (id: string) => req(`/keys/${id}`, 'DELETE'),
 };

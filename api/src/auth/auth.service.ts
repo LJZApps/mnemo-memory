@@ -1,9 +1,10 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import * as crypto from 'node:crypto';
 import { DatabaseService } from '../db/database.service';
-import type { ApiKeyPublic } from '../memory/types';
+import type { ApiKeyPublic, Caller } from '../memory/types';
 
 const ENV_KEY_ID = 'env';
+const DEFAULT_SPACE = 'default';
 const CODE_TTL = 5 * 60_000;
 const ACCESS_TTL = 60 * 60_000;
 const REFRESH_TTL = 90 * 86_400_000;
@@ -69,18 +70,30 @@ export class AuthService {
     return row?.id ?? null;
   }
 
-  /** Gültig für /mcp: ein Schlüssel oder ein OAuth-Zugriffstoken. */
-  verifyMcpCredential(value: string | null): boolean {
-    if (!value) return false;
-    const token = this.db
-      .prepare("SELECT key_id FROM oauth_tokens WHERE token_hash = ? AND kind = 'access' AND expires_at > ?")
-      .get(sha256(value), Date.now());
-    return Boolean(token) || this.verifyKey(value) !== null;
+  /** Bestimmt für /mcp, wer anruft. Null, wenn der Zugriff geschützt und die Anmeldung ungültig ist. */
+  identify(headers: Record<string, any>): Caller | null {
+    const value = this.credential(headers);
+    if (value) {
+      const token = this.db
+        .prepare(
+          `SELECT t.key_id, c.name FROM oauth_tokens t LEFT JOIN oauth_clients c ON c.id = t.client_id
+           WHERE t.token_hash = ? AND t.kind = 'access' AND t.expires_at > ?`,
+        )
+        .get(sha256(value), Date.now()) as { key_id: string; name: string | null } | undefined;
+      const keyId = token?.key_id ?? this.verifyKey(value);
+      if (keyId) {
+        const key = this.db.prepare('SELECT name, space FROM api_keys WHERE id = ?').get(keyId) as
+          | { name: string; space: string }
+          | undefined;
+        return { space: key?.space ?? DEFAULT_SPACE, client: token?.name ?? key?.name ?? null };
+      }
+    }
+    return this.isProtected() ? null : { space: DEFAULT_SPACE, client: null };
   }
 
   listKeys(currentId: string | null): { keys: ApiKeyPublic[] } {
     const rows = this.db
-      .prepare('SELECT id, name, prefix, created_at, last_used_at FROM api_keys ORDER BY created_at DESC')
+      .prepare('SELECT id, name, prefix, space, created_at, last_used_at FROM api_keys ORDER BY created_at DESC')
       .all();
     return {
       keys: rows.map((r: any) => ({
@@ -90,20 +103,22 @@ export class AuthService {
         createdAt: r.created_at,
         lastUsedAt: r.last_used_at,
         current: r.id === currentId,
+        space: r.space,
       })),
     };
   }
 
-  createKey(name?: string) {
+  createKey(name?: string, space?: string) {
+    const cleanSpace = String(space ?? '').trim().slice(0, 60) || DEFAULT_SPACE;
     const cleanName = String(name ?? '').trim().slice(0, 60) || 'Neuer Schlüssel';
     const id = `key_${crypto.randomBytes(5).toString('hex')}`;
     const value = `mn_live_${crypto.randomBytes(18).toString('hex')}`;
     const prefix = `${value.slice(0, 14)}…`;
     const createdAt = new Date().toISOString();
     this.db
-      .prepare('INSERT INTO api_keys (id, name, prefix, key_hash, created_at) VALUES (?, ?, ?, ?, ?)')
-      .run(id, cleanName, prefix, sha256(value), createdAt);
-    return { id, name: cleanName, prefix, secret: value, createdAt };
+      .prepare('INSERT INTO api_keys (id, name, prefix, key_hash, space, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(id, cleanName, prefix, sha256(value), cleanSpace, createdAt);
+    return { id, name: cleanName, space: cleanSpace, prefix, secret: value, createdAt };
   }
 
   deleteKey(id: string, currentId: string | null) {
